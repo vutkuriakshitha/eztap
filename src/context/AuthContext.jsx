@@ -129,6 +129,16 @@ export function AuthProvider({ children }) {
     return cred.user;
   }
 
+  // Re-read the profile after a change made outside saveProfile (for example the phone badge).
+  const refreshProfile = useCallback(async () => {
+    if (!auth.currentUser) return null;
+    await auth.currentUser.reload();
+    setUser(auth.currentUser);
+    const p = await getUserProfile(auth.currentUser.uid);
+    setProfile(p);
+    return p;
+  }, []);
+
   // The "Try again" button when the profile could not be loaded or created.
   async function retrySetup() {
     if (!auth.currentUser) return null;
@@ -178,7 +188,7 @@ export function AuthProvider({ children }) {
 
   const value = {
     user, profile, isAdmin, setupError, loading, signup, login, signInWithGoogle, logout, resetPassword,
-    setMode, saveProfile, resendVerificationEmail, refreshVerification, retrySetup,
+    setMode, saveProfile, resendVerificationEmail, refreshVerification, retrySetup, refreshProfile,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

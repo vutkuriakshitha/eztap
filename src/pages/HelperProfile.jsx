@@ -3,6 +3,8 @@ import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import Badges from '../components/Badges';
 import { Stars } from '../components/Stars';
+import TrustLevel from '../components/TrustLevel';
+import ReportForm from '../components/ReportForm';
 import {
   getPublicHelperProfile, findCompletedTaskWith, addVouch, removeVouch, notify, countedVouches,
 } from '../lib/data';
@@ -91,7 +93,7 @@ export default function HelperProfile() {
           <div>
             <h1 className="hp-name">{profile.name}</h1>
             <div className="applicant-badges hp-badges">
-              <Badges trusted={profile.trusted} verified={profile.verified} vouchCount={counted} />
+              <Badges trusted={profile.trusted} idChecked={profile.idChecked} phoneVerified={profile.phoneVerified} verified={profile.verified} vouchCount={counted} suspended={profile.suspended} />
             </div>
             <p className="hp-meta">
               📍 {profile.city || 'India'}
@@ -105,6 +107,15 @@ export default function HelperProfile() {
         <div className="hp-main">
           {msg && <div className="form-success">{msg}</div>}
           {error && <div className="form-error">{error}</div>}
+
+          {profile.suspended && (
+            <div className="form-error" role="alert">This account is suspended by the EZTAP team while reports are reviewed. Do not hire or pay this person.</div>
+          )}
+
+          <section className="card">
+            <h3 style={{ marginBottom: '.75rem' }}>Trust level</h3>
+            <TrustLevel profile={profile} vouchCount={counted} />
+          </section>
 
           <section className="card">
             <h3>About</h3>
@@ -191,6 +202,7 @@ export default function HelperProfile() {
             <div><strong>{active}</strong><span>in progress</span></div>
             <div><strong>{counted}</strong><span>vouches</span></div>
           </div>
+          {user && me && !isMe && <ReportForm reportedUid={uid} reportedName={profile.name} />}
           <Link to="/browse-tasks" className="btn btn-outline btn-block">Back to tasks</Link>
         </aside>
       </div>

@@ -5,7 +5,7 @@ import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 
 const env = import.meta.env;
-const useEmulators = env.VITE_USE_EMULATORS === 'true';
+export const useEmulators = env.VITE_USE_EMULATORS === 'true';
 
 const firebaseConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY,

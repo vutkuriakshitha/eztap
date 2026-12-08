@@ -50,3 +50,16 @@ describe('NotFound', () => {
     expect(screen.getByRole('link', { name: 'Go home' })).toHaveAttribute('href', '/');
   });
 });
+
+describe('TrustLevel', () => {
+  it('counts the checks a helper has passed', async () => {
+    const { default: TrustLevel } = await import('./TrustLevel');
+    render(<TrustLevel profile={{ verified: true, phoneVerified: true }} vouchCount={2} />);
+    expect(screen.getByText('3 of 5 checks done')).toBeInTheDocument();
+  });
+  it('a suspended account shows only the suspended badge', () => {
+    render(<Badges trusted verified suspended />);
+    expect(screen.getByText('⛔ Suspended')).toBeInTheDocument();
+    expect(screen.queryByText('★ Trusted')).toBeNull();
+  });
+});
