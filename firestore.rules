@@ -2,27 +2,70 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // ---------- Shared helpers ----------
     function signedIn() { return request.auth != null; }
     function taskDoc(taskId) { return get(/databases/$(database)/documents/tasks/$(taskId)); }
     function myProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
     // Admins are the accounts that have a document in /admins (created by hand in the console).
     function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function hasApplied(taskId, uid) {
+      return exists(/databases/$(database)/documents/applications/$(taskId + '_' + uid));
+    }
 
-    // ---- Profiles: public read (names/badges are shown on tasks), owner-only write.
-    // `verified` can only be true when Firebase Auth says the email is verified,
-    // so a user can't just flip their own badge.
+    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function isCity(v) { return v in ['Hyderabad', 'Mumbai', 'Bangalore', 'Delhi', 'Chennai']; }
+    function isCategory(v) {
+      return v in ['Cleaning', 'Cooking Help', 'Plumbing', 'Electrical', 'Tutoring',
+        'Beauty Services', 'Gardening', 'Tech Support', 'Pet Care', 'Delivery',
+        'Home Repair', 'Carpentry', 'Appliance Repair', 'Elderly Care',
+        'Babysitting', 'Event Help', 'Photography', 'Car Wash',
+        'Laundry & Ironing', 'Fitness Trainer', 'Other'];
+    }
+    // Public display names: 2-60 characters, and nobody can pose as the EZTAP team.
+    function validName(v) {
+      return str(v, 2, 60) && !v.lower().matches('.*(admin|eztap|moderator|support).*');
+    }
+    // The name a user writes onto a task / application / review must be their own profile name.
+    function isMyName(v) { return v == myProfile().name; }
+    function optionalPhone(v) { return v == '' || (v is string && v.matches('^[6-9][0-9]{9}$')); }
+
+    // ---------- Profiles ----------
+    // Public read (names, city, badges are shown on tasks). Email is NOT stored here:
+    // Firebase Auth already has it, and anything in this collection is public.
+    function profileKeysOk(d) {
+      return d.keys().hasOnly(['name', 'mode', 'city', 'skills', 'bio', 'verified', 'trusted',
+                               'onboarded', 'role', 'createdAt']);
+    }
+    function profileFieldsOk(d) {
+      return d.mode in ['customer', 'helper']
+        && isCity(d.get('city', 'Hyderabad'))
+        && str(d.get('skills', ''), 0, 200)
+        && str(d.get('bio', ''), 0, 1000)
+        && d.get('onboarded', false) is bool;
+    }
+
     match /users/{userId} {
       allow read: if true;
       allow create: if signedIn() && request.auth.uid == userId
-                    && request.resource.data.mode in ['customer', 'helper']
+                    && profileKeysOk(request.resource.data)
+                    && profileFieldsOk(request.resource.data)
+                    && validName(request.resource.data.name)
                     && request.resource.data.get('verified', false) == false
-                    && request.resource.data.get('trusted', false) == false;
+                    && request.resource.data.get('trusted', false) == false
+                    && request.resource.data.createdAt == request.time;
       allow update: if signedIn() && (
-                      // the owner edits their own profile, but can never grant themselves `trusted`
+                      // The owner edits their own profile. They can never grant themselves
+                      // `trusted`, `verified` needs a verified email, and old fields like
+                      // `email` must be removed (profileKeysOk) on the next write.
                       ( request.auth.uid == userId
-                        && request.resource.data.mode in ['customer', 'helper']
+                        && profileKeysOk(request.resource.data)
+                        && profileFieldsOk(request.resource.data)
+                        && (!('name' in request.resource.data.diff(resource.data).affectedKeys())
+                            || validName(request.resource.data.name))
+                        && !('createdAt' in request.resource.data.diff(resource.data).affectedKeys())
                         && (request.resource.data.get('verified', false) == false
-                            || request.auth.token.email_verified == true)
+                            || request.resource.data.get('verified', false) == resource.data.get('verified', false)
+                            || request.auth.token.get('email_verified', false) == true)
                         && request.resource.data.get('trusted', false) == resource.data.get('trusted', false) )
                       // an admin may only flip `trusted`
                       || ( isAdmin()
@@ -31,143 +74,245 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---- Tasks: public read. Customer controls hiring/cancel/complete;
-    // the hired helper may only start the work. Every transition is checked here.
+    // ---------- Tasks ----------
+    // Public read. The customer controls hiring / editing / cancelling / completing;
+    // the hired helper may start the work, say it is done, or withdraw before starting.
+    function taskContentOk(d) {
+      return str(d.title, 3, 100)
+        && str(d.description, 10, 2000)
+        && d.budget is number && d.budget >= 1 && d.budget <= 100000
+        && isCategory(d.category)
+        && isCity(d.city)
+        && str(d.get('address', ''), 0, 120);
+    }
+    function onlyChanged(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+    function sameHelper() { return request.resource.data.helperId == resource.data.helperId; }
+    function moveTo(from, to) {
+      return resource.data.status == from && request.resource.data.status == to;
+    }
+
     match /tasks/{taskId} {
       allow read: if true;
 
       allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['title', 'category', 'description', 'budget',
+                         'city', 'address', 'customerId', 'customerName', 'status', 'helperId',
+                         'helperName', 'helperDone', 'createdAt'])
+                    && taskContentOk(request.resource.data)
                     && request.resource.data.customerId == request.auth.uid
+                    && isMyName(request.resource.data.customerName)
                     && request.resource.data.status == 'open'
                     && request.resource.data.helperId == null
-                    && request.resource.data.budget is number
-                    && request.resource.data.budget > 0;
+                    && request.resource.data.helperName == null
+                    && request.resource.data.get('helperDone', false) == false
+                    && request.resource.data.createdAt == request.time;
 
-      allow update: if signedIn()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'helperId', 'helperName'])
-        && (
-          // customer actions
+      allow update: if signedIn() && (
+          // ---- customer actions
           ( resource.data.customerId == request.auth.uid && (
-              // hire: only someone who actually applied, never yourself
-              ( resource.data.status == 'open'
-                && request.resource.data.status == 'assigned'
-                && request.resource.data.helperId != request.auth.uid
-                && exists(/databases/$(database)/documents/applications/$(taskId + '_' + request.resource.data.helperId)) )
-              || ( resource.data.status == 'open' && request.resource.data.status == 'cancelled'
-                   && request.resource.data.helperId == resource.data.helperId )
-              || ( resource.data.status == 'assigned' && request.resource.data.status == 'in-progress'
-                   && request.resource.data.helperId == resource.data.helperId )
-              || ( resource.data.status == 'in-progress' && request.resource.data.status == 'completed'
-                   && request.resource.data.helperId == resource.data.helperId )
+              // edit the details while nobody is hired yet
+              ( resource.data.status == 'open' && request.resource.data.status == 'open'
+                && onlyChanged(['title', 'description', 'budget', 'category', 'city', 'address'])
+                && taskContentOk(request.resource.data) )
+              // hire: only someone who actually applied, never yourself, with their real name
+              || ( moveTo('open', 'assigned')
+                   && onlyChanged(['status', 'helperId', 'helperName'])
+                   && request.resource.data.helperId != request.auth.uid
+                   && hasApplied(taskId, request.resource.data.helperId)
+                   && request.resource.data.helperName
+                        == get(/databases/$(database)/documents/users/$(request.resource.data.helperId)).data.name )
+              // cancel at any point before completion
+              || ( resource.data.status in ['open', 'assigned', 'in-progress']
+                   && request.resource.data.status == 'cancelled'
+                   && onlyChanged(['status']) )
+              || ( moveTo('assigned', 'in-progress') && onlyChanged(['status']) )
+              || ( moveTo('in-progress', 'completed') && onlyChanged(['status']) )
           ))
-          // hired helper starts the work
-          || ( resource.data.helperId == request.auth.uid
-               && resource.data.status == 'assigned'
-               && request.resource.data.status == 'in-progress'
-               && request.resource.data.helperId == resource.data.helperId )
+          // ---- hired helper actions
+          || ( resource.data.helperId == request.auth.uid && (
+               ( moveTo('assigned', 'in-progress') && onlyChanged(['status']) && sameHelper() )
+               // tell the customer the work is finished (the customer still confirms)
+               || ( resource.data.status == 'in-progress' && request.resource.data.status == 'in-progress'
+                    && onlyChanged(['helperDone']) && request.resource.data.helperDone == true )
+               // withdraw before starting: the task goes back to open
+               || ( moveTo('assigned', 'open')
+                    && onlyChanged(['status', 'helperId', 'helperName'])
+                    && request.resource.data.helperId == null
+                    && request.resource.data.helperName == null )
+          ))
         );
 
       // The owner may delete a task only while it is still open. (The page only offers this
       // when nobody has applied; rules cannot count applications, so that check lives in the UI.)
       allow delete: if signedIn() && resource.data.customerId == request.auth.uid
                     && resource.data.status == 'open';
+
+      // ---- Private contact details: exact address and phone numbers.
+      // Only the customer and the currently hired helper can read them.
+      match /private/{docId} {
+        function task() { return get(/databases/$(database)/documents/tasks/$(taskId)).data; }
+        allow read: if signedIn() && docId == 'contact'
+                    && (task().customerId == request.auth.uid || task().helperId == request.auth.uid);
+        // getAfter: the contact doc is written in the same batch that creates the task.
+        allow create: if signedIn() && docId == 'contact'
+                      && getAfter(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid
+                      && request.resource.data.keys().hasOnly(['fullAddress', 'customerPhone', 'helperPhone'])
+                      && str(request.resource.data.get('fullAddress', ''), 0, 300)
+                      && optionalPhone(request.resource.data.get('customerPhone', ''))
+                      && request.resource.data.get('helperPhone', '') == '';
+        allow update: if signedIn() && docId == 'contact'
+                      && request.resource.data.keys().hasOnly(['fullAddress', 'customerPhone', 'helperPhone'])
+                      && (
+                        ( task().customerId == request.auth.uid
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullAddress', 'customerPhone'])
+                          && str(request.resource.data.get('fullAddress', ''), 0, 300)
+                          && optionalPhone(request.resource.data.get('customerPhone', '')) )
+                        || ( task().helperId == request.auth.uid
+                             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['helperPhone'])
+                             && optionalPhone(request.resource.data.get('helperPhone', '')) )
+                      );
+        allow delete: if signedIn() && task().customerId == request.auth.uid;
+      }
     }
 
-    // ---- Applications: one per helper per task (id = taskId_helperId).
-    // Only the applicant and the task's owner can read it.
+    // ---------- Applications ----------
+    // One per helper per task (id = taskId_helperId). Only the applicant and the task's owner can read it.
     match /applications/{appId} {
       allow read: if signedIn()
                   && (resource.data.helperId == request.auth.uid
                       || resource.data.customerId == request.auth.uid);
       allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['taskId', 'taskTitle', 'customerId', 'helperId',
+                         'helperName', 'message', 'createdAt'])
                     && appId == request.resource.data.taskId + '_' + request.auth.uid
                     && request.resource.data.helperId == request.auth.uid
                     && request.resource.data.customerId != request.auth.uid
+                    && isMyName(request.resource.data.helperName)
+                    && str(request.resource.data.message, 0, 500)
+                    && request.resource.data.createdAt == request.time
                     && taskDoc(request.resource.data.taskId).data.customerId == request.resource.data.customerId
+                    && taskDoc(request.resource.data.taskId).data.title == request.resource.data.taskTitle
                     && taskDoc(request.resource.data.taskId).data.status == 'open';
       allow update, delete: if false;
     }
 
-    // ---- Reviews: public read. One per task (id = taskId), written by the
-    // task's customer, only after completion, about the helper who did it.
+    // ---------- Reviews ----------
+    // Public read. One per task (id = taskId), written by the task's customer,
+    // only after completion, about the helper who did it.
     match /reviews/{reviewId} {
       allow read: if true;
       allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['taskId', 'helperId', 'helperName', 'customerId',
+                         'customerName', 'rating', 'text', 'createdAt'])
                     && reviewId == request.resource.data.taskId
                     && request.resource.data.customerId == request.auth.uid
+                    && isMyName(request.resource.data.customerName)
                     && request.resource.data.rating is int
                     && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+                    && str(request.resource.data.text, 0, 1000)
+                    && request.resource.data.createdAt == request.time
                     && taskDoc(reviewId).data.customerId == request.auth.uid
                     && taskDoc(reviewId).data.status == 'completed'
-                    && taskDoc(reviewId).data.helperId == request.resource.data.helperId;
+                    && taskDoc(reviewId).data.helperId == request.resource.data.helperId
+                    && taskDoc(reviewId).data.helperName == request.resource.data.helperName;
       allow update, delete: if false;
     }
 
-    // ---- In-app notifications: only the recipient can read or mark as read.
+    // ---------- In-app notifications ----------
+    // Only the recipient can read or mark as read. A user can only notify someone they
+    // really share something with: a task (customer, hired helper or applicant), a vouch,
+    // or an admin decision. Text is short and links can only point inside the app.
+    function notifyAboutTask(t, from, to) {
+      return ( from == t.customerId && (to == t.helperId || hasApplied(request.resource.data.taskId, to)) )
+          || ( to == t.customerId && (from == t.helperId || hasApplied(request.resource.data.taskId, from)) );
+    }
+
     match /notifications/{id} {
       allow read: if signedIn() && resource.data.toUid == request.auth.uid;
       allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['toUid', 'fromUid', 'text', 'taskId', 'link', 'read', 'createdAt'])
                     && request.resource.data.fromUid == request.auth.uid
+                    && request.resource.data.toUid is string
                     && request.resource.data.toUid != request.auth.uid
-                    && request.resource.data.read == false;
+                    && request.resource.data.read == false
+                    && str(request.resource.data.text, 1, 200)
+                    && request.resource.data.createdAt == request.time
+                    && (
+                      // about a task
+                      ( str(request.resource.data.taskId, 1, 100)
+                        && request.resource.data.link == ''
+                        && notifyAboutTask(taskDoc(request.resource.data.taskId).data,
+                                           request.auth.uid, request.resource.data.toUid) )
+                      // "X vouched for you"
+                      || ( request.resource.data.taskId == ''
+                           && request.resource.data.link == '/helpers/' + request.resource.data.toUid
+                           && exists(/databases/$(database)/documents/vouches/$(request.auth.uid + '_' + request.resource.data.toUid)) )
+                      // admin decision on a Trusted request
+                      || ( request.resource.data.taskId == ''
+                           && request.resource.data.link == '/profile'
+                           && isAdmin() )
+                    );
       allow update: if signedIn() && resource.data.toUid == request.auth.uid
                     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
       allow delete: if false;
     }
 
-    // ---- Trusted-badge requests. Phone numbers live here (NOT on the public profile).
-    // Readable only by the requester and admins.
+    // ---------- Trusted-badge requests ----------
+    // Phone numbers live here (NOT on the public profile). Readable only by the requester and admins.
+    function trustRequestOk(d, uid) {
+      return d.keys().hasOnly(['uid', 'name', 'email', 'phone', 'proof', 'status', 'createdAt'])
+        && d.uid == uid
+        && d.status == 'pending'
+        && str(d.name, 1, 60)
+        && str(d.email, 0, 200)
+        && d.phone is string && d.phone.matches('^[6-9][0-9]{9}$')
+        && str(d.proof, 20, 1000);
+    }
+
     match /trustRequests/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if signedIn() && request.auth.uid == uid
-                    && request.resource.data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'proof', 'status', 'createdAt'])
-                    && request.resource.data.uid == uid
-                    && request.resource.data.status == 'pending'
-                    && request.resource.data.phone is string
-                    && request.resource.data.phone.size() >= 10 && request.resource.data.phone.size() <= 15
-                    && request.resource.data.proof is string
-                    && request.resource.data.proof.size() >= 20 && request.resource.data.proof.size() <= 1000;
+      allow create: if signedIn() && request.auth.uid == uid && trustRequestOk(request.resource.data, uid);
       allow update: if signedIn() && (
                       // requester can (re)submit unless already approved
                       ( request.auth.uid == uid
                         && resource.data.status != 'approved'
-                        && request.resource.data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'proof', 'status', 'createdAt'])
-                        && request.resource.data.uid == uid
-                        && request.resource.data.status == 'pending'
-                        && request.resource.data.phone is string
-                        && request.resource.data.phone.size() >= 10 && request.resource.data.phone.size() <= 15
-                        && request.resource.data.proof is string
-                        && request.resource.data.proof.size() >= 20 && request.resource.data.proof.size() <= 1000 )
+                        && trustRequestOk(request.resource.data, uid) )
                       // admin decides
                       || ( isAdmin()
                            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'note', 'reviewedAt'])
-                           && request.resource.data.status in ['approved', 'rejected'] )
+                           && request.resource.data.status in ['approved', 'rejected']
+                           && str(request.resource.data.get('note', ''), 0, 300) )
                     );
       allow delete: if false;
     }
 
-    // ---- Community vouches (id = voucherUid_helperUid, so one vouch per person).
-    // Either the voucher is a verified member, or they are the customer of a
-    // completed task done by that helper.
+    // ---------- Community vouches ----------
+    // id = voucherUid_helperUid, so one vouch per person. Only a customer who hired this
+    // helper for a task that was completed can vouch ("worked with"). Older "verified member"
+    // vouches stay readable but no longer count toward the badge.
     match /vouches/{vouchId} {
       allow read: if true;
       allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['voucherUid', 'voucherName', 'helperUid', 'type',
+                         'taskId', 'note', 'createdAt'])
                     && vouchId == request.auth.uid + '_' + request.resource.data.helperUid
                     && request.resource.data.voucherUid == request.auth.uid
                     && request.resource.data.helperUid != request.auth.uid
-                    && (
-                      ( request.resource.data.type == 'verified'
-                        && myProfile().get('verified', false) == true )
-                      || ( request.resource.data.type == 'worked'
-                           && taskDoc(request.resource.data.taskId).data.customerId == request.auth.uid
-                           && taskDoc(request.resource.data.taskId).data.helperId == request.resource.data.helperUid
-                           && taskDoc(request.resource.data.taskId).data.status == 'completed' )
-                    );
+                    && isMyName(request.resource.data.voucherName)
+                    && str(request.resource.data.note, 0, 200)
+                    && request.resource.data.createdAt == request.time
+                    && request.resource.data.type == 'worked'
+                    && taskDoc(request.resource.data.taskId).data.customerId == request.auth.uid
+                    && taskDoc(request.resource.data.taskId).data.helperId == request.resource.data.helperUid
+                    && taskDoc(request.resource.data.taskId).data.status == 'completed';
       allow update: if false;
       allow delete: if signedIn() && resource.data.voucherUid == request.auth.uid;
     }
 
-    // ---- Admin list: an account can only check whether it is itself an admin.
+    // ---------- Admin list ----------
+    // An account can only check whether it is itself an admin.
     match /admins/{adminId} {
       allow read: if signedIn() && request.auth.uid == adminId;
       allow write: if false;

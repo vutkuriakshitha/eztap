@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getOpenTasks } from '../lib/data';
-import { Stars } from './HelperProfile';
+import { countOpenTasks, CATEGORIES, CITIES } from '../lib/data';
+import { Stars } from '../components/Stars';
 import '../styles/landing.css';
 
-const CATEGORIES = [
-  'Cleaning', 'Cooking help', 'Plumbing', 'Electrical', 'Tutoring', 'Beauty services', 'Gardening',
-  'Tech support', 'Pet care', 'Delivery', 'Home repair', 'Carpentry', 'Appliance repair', 'Elderly care',
-  'Babysitting', 'Event help', 'Photography', 'Car wash', 'Laundry & ironing', 'Fitness trainer',
-];
+// One shared list with the rest of the app, so category links always match real tasks.
+const MARQUEE = CATEGORIES.filter((c) => c !== 'Other');
 
 const SIDES = {
   hire: {
@@ -37,7 +34,7 @@ const SIDES = {
 const ROADMAP = [
   ['live', 'Verified: Google or email', 'Sign in with Google or confirm your email to earn the Verified badge.'],
   ['live', 'Trusted: approved by a person', 'Helpers share a phone number and proof of work. An admin reviews it by hand.'],
-  ['live', 'Community vouches', 'Verified members and past customers can vouch. Two vouches make a helper community trusted.'],
+  ['live', 'Community vouches', 'Customers who hired a helper can vouch. Two vouches make a helper community trusted.'],
   ['soon', 'Phone OTP and ID check', 'Automatic phone and identity verification are planned next.'],
 ];
 
@@ -87,7 +84,8 @@ export default function Landing() {
 
   useEffect(() => {
     let active = true;
-    getOpenTasks().then((t) => { if (active) setOpenCount(t.length); }).catch(() => {});
+    // Counted on the server: no need to download every task just to show a number.
+    countOpenTasks().then((n) => { if (active) setOpenCount(n); }).catch((e) => console.error('Count failed:', e));
     return () => { active = false; };
   }, []);
 
@@ -153,8 +151,8 @@ export default function Landing() {
       {/* ---------- CATEGORY MARQUEE ---------- */}
       <div className="lp-marquee" aria-label="Task categories">
         <div className="lp-marquee-track">
-          {[...CATEGORIES, ...CATEGORIES].map((c, i) => (
-            <Link key={i} to={`/browse-tasks?q=${encodeURIComponent(c)}`} tabIndex={i >= CATEGORIES.length ? -1 : 0}>
+          {[...MARQUEE, ...MARQUEE].map((c, i) => (
+            <Link key={i} to={`/browse-tasks?category=${encodeURIComponent(c)}`} tabIndex={i >= MARQUEE.length ? -1 : 0} aria-hidden={i >= MARQUEE.length ? 'true' : undefined}>
               {c}<span aria-hidden="true">✦</span>
             </Link>
           ))}
@@ -246,7 +244,7 @@ export default function Landing() {
             </div>
           )}
           <div><strong><CountUp to={CATEGORIES.length} run={numbersSeen} /></strong><span>task categories</span></div>
-          <div><strong><CountUp to={5} run={numbersSeen} /></strong><span>cities supported</span></div>
+          <div><strong><CountUp to={CITIES.length} run={numbersSeen} /></strong><span>cities supported</span></div>
           <div><strong>₹0</strong><span>to post a task</span></div>
         </div>
       </section>

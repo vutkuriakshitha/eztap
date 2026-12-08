@@ -4,7 +4,8 @@ import { useAuth } from '../context/AuthContext';
 import { listenToNotifications, markNotificationRead } from '../lib/data';
 
 export default function Navbar() {
-  const { user, profile, isAdmin, setupError, logout, setMode } = useAuth();
+  const { user, profile, isAdmin, setupError, logout, setMode, retrySetup } = useAuth();
+  const [modeError, setModeError] = useState('');
   const navigate = useNavigate();
   const [notes, setNotes] = useState([]);
   const [open, setOpen] = useState(false);
@@ -21,11 +22,24 @@ export default function Navbar() {
     navigate('/');
   }
 
+  async function switchMode(next) {
+    setModeError('');
+    try {
+      await setMode(next);
+      navigate('/dashboard');
+    } catch (e) {
+      console.error('Mode switch failed:', e);
+      setModeError('Could not switch mode. Check your connection and try again.');
+    }
+  }
+
   async function openNote(n) {
     setOpen(false);
     if (!n.read) markNotificationRead(n.id).catch(() => {});
     setNotes((list) => list.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
-    navigate(n.link || (n.taskId ? `/tasks/${n.taskId}` : '/dashboard'));
+    // Only follow in-app links (the rules enforce this too).
+    const safeLink = typeof n.link === 'string' && /^\/(tasks|helpers)\/[\w-]+$|^\/profile$/.test(n.link) ? n.link : '';
+    navigate(safeLink || (n.taskId ? `/tasks/${n.taskId}` : '/dashboard'));
   }
 
   const mode = profile?.mode || 'customer';
@@ -56,17 +70,18 @@ export default function Navbar() {
           )}
           {user && !profile && (
             <div className="nav-user">
-              <span style={{ fontSize: '.85rem', color: 'var(--text2)' }}>{setupError ? `Account setup failed [${setupError}]` : 'Setting up your account…'}</span>
+              <span style={{ fontSize: '.85rem', color: 'var(--text2)' }}>{setupError ? 'Account setup failed.' : 'Setting up your account…'}</span>
+              {setupError && <button className="btn btn-outline" onClick={() => retrySetup().catch(() => {})}>Try again</button>}
               <button className="btn btn-outline nav-logout" onClick={handleLogout}>Log out</button>
             </div>
           )}
           {user && profile && (
             <div className="nav-user">
               <div className="mode-switch" title="Switch between getting tasks done and earning">
-                <button className={mode === 'customer' ? 'active' : ''} onClick={() => { setMode('customer'); navigate('/dashboard'); }}>
+                <button className={mode === 'customer' ? 'active' : ''} onClick={() => switchMode('customer')}>
                   Get tasks done
                 </button>
-                <button className={mode === 'helper' ? 'active' : ''} onClick={() => { setMode('helper'); navigate('/dashboard'); }}>
+                <button className={mode === 'helper' ? 'active' : ''} onClick={() => switchMode('helper')}>
                   Earn as helper
                 </button>
               </div>
@@ -93,6 +108,7 @@ export default function Navbar() {
         </div>
       </div>
     </nav>
+    {modeError && <div className="form-error" role="alert" style={{ margin: '.5rem auto', maxWidth: 1100 }}>{modeError}</div>}
     <nav className="mobile-tabs" aria-label="Main">
       {!user && (
         <>

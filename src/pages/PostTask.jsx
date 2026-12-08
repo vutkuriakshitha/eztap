@@ -1,49 +1,40 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { createTask, CATEGORIES } from '../lib/data';
+import { createTask, cleanPhone, LIMITS } from '../lib/data';
+import TaskFields from '../components/TaskFields';
+import { emptyTask, taskProblem, cleanTask } from '../lib/taskForm';
 
 export default function PostTask() {
   const { user, profile } = useAuth();
   const navigate = useNavigate();
 
-  const [title, setTitle] = useState('');
-  const [category, setCategory] = useState(CATEGORIES[0]);
-  const [description, setDescription] = useState('');
-  const [budget, setBudget] = useState('');
-  const [city, setCity] = useState(profile?.city || 'Hyderabad');
-  const [address, setAddress] = useState('');
+  const [task, setTask] = useState(() => emptyTask(profile?.city || 'Hyderabad'));
+  const [fullAddress, setFullAddress] = useState('');
+  const [phone, setPhone] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    if (!profile) { setError('Your account is not fully set up yet. Open My Tasks and press Try again.'); return; }
 
-    if (!user) {
-      navigate('/login');
-      return;
-    }
-    if (!title.trim() || !description.trim() || !budget) {
-      setError('Please fill in all required fields.');
-      return;
-    }
+    const problem = taskProblem(task);
+    if (problem) { setError(problem); return; }
+    const customerPhone = cleanPhone(phone);
+    if (customerPhone === null) { setError('Enter a valid 10-digit Indian mobile number, or leave it empty.'); return; }
 
     setLoading(true);
     try {
-      const taskId = await createTask({
-        title: title.trim(),
-        category,
-        description: description.trim(),
-        budget: Number(budget),
-        city,
-        address: address.trim(),
-        customerId: user.uid,
-        customerName: profile?.name || user.displayName || 'EZTAP User',
-      });
+      const taskId = await createTask(
+        { ...cleanTask(task), customerId: user.uid, customerName: profile.name },
+        { fullAddress: fullAddress.trim(), customerPhone },
+      );
       navigate(`/tasks/${taskId}`);
-    } catch {
-      setError('Could not post your task. Please try again.');
+    } catch (err) {
+      console.error('Post task failed:', err);
+      setError('Could not post your task. Please check the details and try again.');
     } finally {
       setLoading(false);
     }
@@ -60,50 +51,22 @@ export default function PostTask() {
 
       <div className="app-shell" style={{ maxWidth: 640 }}>
         <div className="card">
-          {!user && (
-            <div className="form-error">
-              You'll need to <a href="/login" style={{ fontWeight: 700 }}>log in</a> or <a href="/signup" style={{ fontWeight: 700 }}>sign up</a> to post a task — your draft will be kept while you do.
-            </div>
-          )}
-          {error && <div className="form-error">{error}</div>}
+          {error && <div className="form-error" role="alert">{error}</div>}
 
           <form onSubmit={handleSubmit}>
-            <div className="field">
-              <label>Task title</label>
-              <input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Fix leaking kitchen tap" />
-            </div>
+            <TaskFields value={task} onChange={setTask} idPrefix="post" />
 
+            <h3 style={{ margin: '1.5rem 0 .25rem' }}>Private details</h3>
+            <p style={{ color: 'var(--text2)', fontSize: '.85rem', marginBottom: '1rem' }}>
+              Only the helper you hire can see these.
+            </p>
             <div className="field">
-              <label>Category</label>
-              <select value={category} onChange={(e) => setCategory(e.target.value)}>
-                {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-              </select>
+              <label htmlFor="post-full-address">Full address (optional)</label>
+              <input id="post-full-address" maxLength={LIMITS.fullAddress} value={fullAddress} onChange={(e) => setFullAddress(e.target.value)} placeholder="Flat / house number, street" />
             </div>
-
             <div className="field">
-              <label>Description</label>
-              <textarea required value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Give helpers the details they'll need — what, when, and any specifics." />
-            </div>
-
-            <div className="field">
-              <label>Your budget (₹)</label>
-              <input required type="number" min="1" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="500" />
-            </div>
-
-            <div className="field">
-              <label>City</label>
-              <select value={city} onChange={(e) => setCity(e.target.value)}>
-                <option>Hyderabad</option>
-                <option>Mumbai</option>
-                <option>Bangalore</option>
-                <option>Delhi</option>
-                <option>Chennai</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label>Address / area (optional)</label>
-              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="e.g. Gachibowli, near DLF Cyber City" />
+              <label htmlFor="post-phone">Your mobile number (optional)</label>
+              <input id="post-phone" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98765 43210" />
             </div>
 
             <button className="btn btn-solid btn-block btn-lg" disabled={loading}>
