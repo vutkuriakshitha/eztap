@@ -7,6 +7,16 @@ const customer = { name: 'Asha Rao', email: `asha${stamp}@example.com`, password
 const helper = { name: 'Vikram Shah', email: `vikram${stamp}@example.com`, password: 'secret123' };
 const title = `Fix kitchen tap ${stamp}`;
 
+const AUTH = 'http://127.0.0.1:9099/emulator/v1/projects/demo-eztap';
+
+// Click the email-verification link that the Auth emulator "sent".
+async function verifyEmail(page, email) {
+  const { oobCodes } = await (await fetch(`${AUTH}/oobCodes`)).json();
+  const code = oobCodes.filter((c) => c.email === email && c.requestType === 'VERIFY_EMAIL').pop();
+  await page.goto(`/reset-password?mode=verifyEmail&oobCode=${code.oobCode}`);
+  await expect(page.getByRole('heading', { name: 'Email verified' })).toBeVisible();
+}
+
 async function signUp(page, who, asHelper) {
   await page.goto('/signup');
   if (asHelper) await page.getByRole('button', { name: 'I want to earn as a helper' }).click();
@@ -27,6 +37,7 @@ test('customer and helper complete a task end to end', async ({ browser }) => {
   // 1. Both sign up.
   await signUp(c, customer, false);
   await signUp(h, helper, true);
+  await verifyEmail(h, helper.email);
 
   // 2. Customer posts a task with private contact details.
   await c.goto('/post-task');
@@ -88,6 +99,7 @@ test('a hired helper can withdraw and the customer can cancel', async ({ browser
   const h = await (await browser.newContext()).newPage();
   await signUp(c, { ...customer, email: `c2${stamp}@example.com` }, false);
   await signUp(h, { ...helper, email: `h2${stamp}@example.com` }, true);
+  await verifyEmail(h, `h2${stamp}@example.com`);
 
   await c.goto('/post-task');
   await c.getByLabel('Task title').fill(`Paint a door ${stamp}`);

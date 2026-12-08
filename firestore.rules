@@ -27,6 +27,10 @@ service cloud.firestore {
     }
     // The name a user writes onto a task / application / review must be their own profile name.
     function isMyName(v) { return v == myProfile().name; }
+    // Suspended accounts (set by an admin) cannot post, apply, review, vouch or report.
+    function notSuspended() { return myProfile().get('suspended', false) != true; }
+    // Firebase Auth confirmed this email address (email link or Google).
+    function emailVerified() { return request.auth.token.get('email_verified', false) == true; }
     function optionalPhone(v) { return v == '' || (v is string && v.matches('^[6-9][0-9]{9}$')); }
 
     // ---------- Profiles ----------
@@ -34,7 +38,7 @@ service cloud.firestore {
     // Firebase Auth already has it, and anything in this collection is public.
     function profileKeysOk(d) {
       return d.keys().hasOnly(['name', 'mode', 'city', 'skills', 'bio', 'verified', 'trusted',
-                               'onboarded', 'role', 'createdAt']);
+                               'phoneVerified', 'idChecked', 'suspended', 'onboarded', 'role', 'createdAt']);
     }
     function profileFieldsOk(d) {
       return d.mode in ['customer', 'helper']
@@ -52,6 +56,9 @@ service cloud.firestore {
                     && validName(request.resource.data.name)
                     && request.resource.data.get('verified', false) == false
                     && request.resource.data.get('trusted', false) == false
+                    && request.resource.data.get('phoneVerified', false) == false
+                    && request.resource.data.get('idChecked', false) == false
+                    && request.resource.data.get('suspended', false) == false
                     && request.resource.data.createdAt == request.time;
       allow update: if signedIn() && (
                       // The owner edits their own profile. They can never grant themselves
@@ -66,10 +73,19 @@ service cloud.firestore {
                         && (request.resource.data.get('verified', false) == false
                             || request.resource.data.get('verified', false) == resource.data.get('verified', false)
                             || request.auth.token.get('email_verified', false) == true)
-                        && request.resource.data.get('trusted', false) == resource.data.get('trusted', false) )
-                      // an admin may only flip `trusted`
+                        && request.resource.data.get('trusted', false) == resource.data.get('trusted', false)
+                        && request.resource.data.get('idChecked', false) == resource.data.get('idChecked', false)
+                        && request.resource.data.get('suspended', false) == resource.data.get('suspended', false)
+                        // the phone badge only when Firebase Auth has a confirmed phone number on this login
+                        && (request.resource.data.get('phoneVerified', false) == false
+                            || request.resource.data.get('phoneVerified', false) == resource.data.get('phoneVerified', false)
+                            || request.auth.token.get('phone_number', '') != '') )
+                      // an admin may only set the badges and suspension that admins control
                       || ( isAdmin()
-                           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['trusted']) )
+                           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['trusted', 'idChecked', 'suspended'])
+                           && request.resource.data.get('trusted', false) is bool
+                           && request.resource.data.get('idChecked', false) is bool
+                           && request.resource.data.get('suspended', false) is bool )
                     );
       allow delete: if false;
     }
@@ -103,6 +119,7 @@ service cloud.firestore {
                     && taskContentOk(request.resource.data)
                     && request.resource.data.customerId == request.auth.uid
                     && isMyName(request.resource.data.customerName)
+                    && notSuspended()
                     && request.resource.data.status == 'open'
                     && request.resource.data.helperId == null
                     && request.resource.data.helperName == null
@@ -121,6 +138,7 @@ service cloud.firestore {
                    && onlyChanged(['status', 'helperId', 'helperName'])
                    && request.resource.data.helperId != request.auth.uid
                    && hasApplied(taskId, request.resource.data.helperId)
+                   && get(/databases/$(database)/documents/users/$(request.resource.data.helperId)).data.get('suspended', false) != true
                    && request.resource.data.helperName
                         == get(/databases/$(database)/documents/users/$(request.resource.data.helperId)).data.name )
               // cancel at any point before completion
@@ -190,6 +208,8 @@ service cloud.firestore {
                     && request.resource.data.helperId == request.auth.uid
                     && request.resource.data.customerId != request.auth.uid
                     && isMyName(request.resource.data.helperName)
+                    && emailVerified()
+                    && notSuspended()
                     && str(request.resource.data.message, 0, 500)
                     && request.resource.data.createdAt == request.time
                     && taskDoc(request.resource.data.taskId).data.customerId == request.resource.data.customerId
@@ -209,6 +229,7 @@ service cloud.firestore {
                     && reviewId == request.resource.data.taskId
                     && request.resource.data.customerId == request.auth.uid
                     && isMyName(request.resource.data.customerName)
+                    && notSuspended()
                     && request.resource.data.rating is int
                     && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
                     && str(request.resource.data.text, 0, 1000)
@@ -301,6 +322,7 @@ service cloud.firestore {
                     && request.resource.data.voucherUid == request.auth.uid
                     && request.resource.data.helperUid != request.auth.uid
                     && isMyName(request.resource.data.voucherName)
+                    && notSuspended()
                     && str(request.resource.data.note, 0, 200)
                     && request.resource.data.createdAt == request.time
                     && request.resource.data.type == 'worked'
@@ -309,6 +331,30 @@ service cloud.firestore {
                     && taskDoc(request.resource.data.taskId).data.status == 'completed';
       allow update: if false;
       allow delete: if signedIn() && resource.data.voucherUid == request.auth.uid;
+    }
+
+    // ---------- Reports ----------
+    // One report per person per profile (id = reporterUid_reportedUid). Only admins can read them.
+    match /reports/{reportId} {
+      allow read: if isAdmin();
+      allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['reporterUid', 'reporterName', 'reportedUid', 'reportedName',
+                         'reason', 'details', 'status', 'createdAt'])
+                    && reportId == request.auth.uid + '_' + request.resource.data.reportedUid
+                    && request.resource.data.reporterUid == request.auth.uid
+                    && request.resource.data.reportedUid != request.auth.uid
+                    && exists(/databases/$(database)/documents/users/$(request.resource.data.reportedUid))
+                    && isMyName(request.resource.data.reporterName)
+                    && str(request.resource.data.reportedName, 1, 60)
+                    && request.resource.data.reason in ['fake', 'no-show', 'rude', 'scam', 'other']
+                    && str(request.resource.data.details, 0, 500)
+                    && request.resource.data.status == 'open'
+                    && request.resource.data.createdAt == request.time
+                    && notSuspended();
+      allow update: if isAdmin()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt'])
+                    && request.resource.data.status in ['open', 'reviewed'];
+      allow delete: if false;
     }
 
     // ---------- Admin list ----------

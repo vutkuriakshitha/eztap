@@ -96,10 +96,21 @@ describe('users', () => {
     await assertFails(updateDoc(doc(db(BOB), 'users', BOB), { bio: 'x'.repeat(1001) }));
     await assertFails(updateDoc(doc(db(BOB), 'users', BOB), { skills: 'x'.repeat(201) }));
   });
-  it('only an admin can flip trusted, and nothing else', async () => {
+  it('only an admin can set trusted, idChecked and suspended, and nothing else', async () => {
     await seed((s) => setDoc(doc(s, 'admins', 'boss'), { role: 'admin' }));
     await assertSucceeds(updateDoc(doc(db('boss'), 'users', BOB), { trusted: true }));
+    await assertSucceeds(updateDoc(doc(db('boss'), 'users', BOB), { idChecked: true }));
+    await assertSucceeds(updateDoc(doc(db('boss'), 'users', BOB), { suspended: true }));
     await assertFails(updateDoc(doc(db('boss'), 'users', BOB), { name: 'Renamed' }));
+  });
+  it('users cannot give themselves the ID badge or lift a suspension', async () => {
+    await assertFails(updateDoc(doc(db(BOB), 'users', BOB), { idChecked: true }));
+    await seed((s) => updateDoc(doc(s, 'users', BOB), { suspended: true }));
+    await assertFails(updateDoc(doc(db(BOB), 'users', BOB), { suspended: false }));
+  });
+  it('the phone badge needs a phone number confirmed by Firebase Auth', async () => {
+    await assertFails(updateDoc(doc(db(BOB), 'users', BOB), { phoneVerified: true }));
+    await assertSucceeds(updateDoc(doc(db(BOB, { phone_number: '+919876543210' }), 'users', BOB), { phoneVerified: true }));
   });
 });
 
@@ -154,6 +165,15 @@ describe('tasks', () => {
     await assertFails(updateDoc(doc(db(ALICE), 'tasks', 'assigned1'), { status: 'completed' }));
     await assertFails(updateDoc(doc(db(ALICE), 'tasks', 'done1'), { status: 'open' }));
   });
+  it('a suspended user cannot post, and a suspended helper cannot be hired', async () => {
+    await seed((s) => updateDoc(doc(s, 'users', ALICE), { suspended: true }));
+    await assertFails(addDoc(collection(db(ALICE), 'tasks'), newTask()));
+    await seed(async (s) => {
+      await updateDoc(doc(s, 'users', ALICE), { suspended: false });
+      await updateDoc(doc(s, 'users', BOB), { suspended: true });
+    });
+    await assertFails(updateDoc(doc(db(ALICE), 'tasks', 'open1'), { status: 'assigned', helperId: BOB, helperName: 'Bob B' }));
+  });
   it('only the owner deletes, and only while open', async () => {
     await assertFails(deleteDoc(doc(db(MAL), 'tasks', 'open1')));
     await assertFails(deleteDoc(doc(db(ALICE), 'tasks', 'assigned1')));
@@ -185,19 +205,27 @@ describe('applications', () => {
     taskId: 'open1', taskTitle: 'Fix kitchen tap', customerId: ALICE, helperId: MAL, helperName: 'Mal M',
     message: 'I can do it', createdAt: serverTimestamp(), ...extra,
   });
-  it('a helper can apply once with their real name', async () => {
-    await assertSucceeds(setDoc(doc(db(MAL), 'applications', 'open1_mallory'), app()));
+  const V = { email_verified: true };
+  it('a helper with a verified email can apply once with their real name', async () => {
+    await assertSucceeds(setDoc(doc(db(MAL, V), 'applications', 'open1_mallory'), app()));
+  });
+  it('a helper without a verified email cannot apply', async () => {
+    await assertFails(setDoc(doc(db(MAL), 'applications', 'open1_mallory'), app()));
+  });
+  it('a suspended helper cannot apply', async () => {
+    await seed((s) => updateDoc(doc(s, 'users', MAL), { suspended: true }));
+    await assertFails(setDoc(doc(db(MAL, V), 'applications', 'open1_mallory'), app()));
   });
   it('bad applications are rejected', async () => {
-    const ref = doc(db(MAL), 'applications', 'open1_mallory');
+    const ref = doc(db(MAL, V), 'applications', 'open1_mallory');
     await assertFails(setDoc(ref, app({ helperName: 'Someone Famous' })));
     await assertFails(setDoc(ref, app({ message: 'x'.repeat(501) })));
     await assertFails(setDoc(ref, app({ taskTitle: 'Different title' })));
-    await assertFails(setDoc(doc(db(ALICE), 'applications', 'open1_alice'), app({ helperId: ALICE, helperName: 'Alice A' })));
-    await assertFails(setDoc(doc(db(MAL), 'applications', 'assigned1_mallory'), app({ taskId: 'assigned1' })));
+    await assertFails(setDoc(doc(db(ALICE, V), 'applications', 'open1_alice'), app({ helperId: ALICE, helperName: 'Alice A' })));
+    await assertFails(setDoc(doc(db(MAL, V), 'applications', 'assigned1_mallory'), app({ taskId: 'assigned1' })));
   });
   it('a helper cannot apply twice', async () => {
-    await assertFails(setDoc(doc(db(BOB), 'applications', 'open1_bob'), app({ helperId: BOB, helperName: 'Bob B' })));
+    await assertFails(setDoc(doc(db(BOB, V), 'applications', 'open1_bob'), app({ helperId: BOB, helperName: 'Bob B' })));
   });
   it('only the applicant and the customer can read', async () => {
     await assertSucceeds(getDoc(doc(db(BOB), 'applications', 'open1_bob')));
@@ -298,6 +326,35 @@ describe('trustRequests', () => {
     await seed((s) => setDoc(doc(s, 'trustRequests', BOB), { ...req(), createdAt: new Date() }));
     await assertSucceeds(getDoc(doc(db(BOB), 'trustRequests', BOB)));
     await assertFails(getDoc(doc(db(MAL), 'trustRequests', BOB)));
+  });
+});
+
+/* ---------------- Reports ---------------- */
+describe('reports', () => {
+  const report = (extra = {}) => ({
+    reporterUid: ALICE, reporterName: 'Alice A', reportedUid: MAL, reportedName: 'Mal M',
+    reason: 'fake', details: 'Never showed up and asked for money first.', status: 'open', createdAt: serverTimestamp(), ...extra,
+  });
+  it('a user can report another profile once', async () => {
+    await assertSucceeds(setDoc(doc(db(ALICE), 'reports', 'alice_mallory'), report()));
+    await assertFails(setDoc(doc(db(ALICE), 'reports', 'alice_mallory'), report({ reason: 'rude' })));
+  });
+  it('bad reports are rejected', async () => {
+    await assertFails(setDoc(doc(db(ALICE), 'reports', 'alice_alice'), report({ reportedUid: ALICE })));
+    await assertFails(setDoc(doc(db(ALICE), 'reports', 'alice_mallory'), report({ reason: 'whatever' })));
+    await assertFails(setDoc(doc(db(ALICE), 'reports', 'alice_mallory'), report({ details: 'x'.repeat(501) })));
+    await assertFails(setDoc(doc(db(ALICE), 'reports', 'alice_ghost'), report({ reportedUid: 'ghost' })));
+    await assertFails(setDoc(doc(db(BOB), 'reports', 'alice_mallory'), report()));
+  });
+  it('only admins read and review reports', async () => {
+    await seed(async (s) => {
+      await setDoc(doc(s, 'admins', 'boss'), { role: 'admin' });
+      await setDoc(doc(s, 'reports', 'alice_mallory'), { ...report(), createdAt: new Date() });
+    });
+    await assertFails(getDoc(doc(db(ALICE), 'reports', 'alice_mallory')));
+    await assertFails(getDoc(doc(db(MAL), 'reports', 'alice_mallory')));
+    await assertSucceeds(getDoc(doc(db('boss'), 'reports', 'alice_mallory')));
+    await assertSucceeds(updateDoc(doc(db('boss'), 'reports', 'alice_mallory'), { status: 'reviewed', reviewedAt: serverTimestamp() }));
   });
 });
 

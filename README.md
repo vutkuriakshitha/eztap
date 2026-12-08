@@ -23,6 +23,13 @@ EZTAP has no AI features. Applicants are ranked by a simple rule (`trustScore` i
   - **Verified**: confirmed email or Google account
   - **Trusted**: helper submits phone and proof, an admin approves it
   - **Community trusted**: vouches from customers who hired the helper for a completed task
+- Checks that prove a helper is real (each one can only be set by Firebase or an admin, never by the user):
+  - **Email verified** (required before a helper can apply)
+  - **📱 Phone verified**: one-time SMS code (Firebase Phone Auth, linked to the account; the number stays private)
+  - **★ Trusted**: phone and proof of work approved by an admin
+  - **Community trusted**: 2+ vouches from customers who hired them
+  - Profiles show a trust level such as "3 of 5 checks done"
+- Report a profile; admins review reports and can suspend an account (suspended accounts cannot post, apply, review, vouch or be hired)
 - Live in-app notifications (applied, hired, filled by someone else, started, finished, cancelled, reviewed) and an admin page for Trusted requests
 
 ## Design notes
@@ -79,7 +86,7 @@ To use the admin page, sign in, open `/admin` to see your user ID, then create a
 ```bash
 npm run lint
 npm test             # unit and component tests (Vitest)
-npm run test:rules   # 37 security rules tests (Firestore emulator)
+npm run test:rules   # 45 security rules tests (Firestore emulator)
 npm run test:e2e     # full customer + helper journey in a real browser (emulators)
 ```
 
@@ -102,14 +109,15 @@ npm run deploy       # builds, then deploys the site, security rules and indexes
    `GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json node scripts/remove-public-emails.mjs eztap-8a876`
    (key from Project settings → Service accounts; keep it outside the repo). Users who log in are also cleaned automatically.
 2. **Email links open inside EZTAP.** Authentication → Templates → edit the template → Customize action URL → `https://<your-domain>/reset-password`.
-3. **Authorized domains.** Authentication → Settings → keep only your real domains and `localhost`.
-4. **App Check (recommended).** Create a reCAPTCHA v3 key, register it under App Check, put it in `VITE_RECAPTCHA_V3_SITE_KEY`, deploy, watch the metrics for a few days, then press **Enforce** for Firestore and Authentication.
-5. **API key restrictions.** Google Cloud console → APIs & Services → Credentials → restrict the browser key to your website domains.
-6. **Budget alert.** Google Cloud console → Billing → Budgets & alerts.
+3. **Phone sign-in.** Authentication → Sign-in method → turn on **Phone**. Real SMS needs the Blaze plan; for a demo add test numbers under "Phone numbers for testing" (no SMS is sent).
+4. **Authorized domains.** Authentication → Settings → keep only your real domains and `localhost`.
+5. **App Check (recommended).** Create a reCAPTCHA v3 key, register it under App Check, put it in `VITE_RECAPTCHA_V3_SITE_KEY`, deploy, watch the metrics for a few days, then press **Enforce** for Firestore and Authentication.
+6. **API key restrictions.** Google Cloud console → APIs & Services → Credentials → restrict the browser key to your website domains.
+7. **Budget alert.** Google Cloud console → Billing → Budgets & alerts.
 
 ## Not built yet
 
 - Real payments (Razorpay/Stripe integration)
-- Government ID / KYC verification and phone OTP
+- Government ID / KYC verification
 - Chat between customer and helper
 - Admin moderation of tasks and reviews

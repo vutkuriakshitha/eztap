@@ -408,3 +408,20 @@ footer{background:var(--ink);color:#A9ACD9;padding:4rem 2rem 2rem}
   .mobile-tabs a.active{color:var(--primary);background:var(--primary-light)}
   .mobile-tabs .mt-cta{color:var(--ink);background:var(--marigold)}
 }
+
+/* ---------- Helper verification ---------- */
+.badge.phone-b{background:#E0F2FE;color:#0369A1}
+.badge.id-b{background:#FEF3C7;color:#92400E}
+.badge.suspended-b{background:#FFE9E6;color:#B42318}
+.trust-level{display:flex;flex-direction:column;gap:.6rem}
+.trust-level-head strong{display:block;font-size:.95rem;margin-bottom:.4rem}
+.trust-level .gs-bar{margin-bottom:0}
+.trust-level-list{list-style:none;padding:0;margin:0;display:grid;gap:.45rem}
+.trust-level-list li{display:flex;gap:.55rem;align-items:flex-start;color:var(--text2);font-size:.88rem}
+.trust-level-list li>span:first-child{width:1.2rem;text-align:center;font-weight:700}
+.trust-level-list li.done{color:var(--text)}
+.trust-level-list li.done>span:first-child{color:#0B7A55}
+.trust-level-list small{display:block;color:var(--text2);font-size:.78rem}
+.suspended-banner{background:#FFE9E6;color:#B42318;border:1.5px solid #F7B8B0;padding:.6rem 1rem;text-align:center;font-size:.88rem}
+.report-form{margin-top:1rem;display:grid;gap:.5rem}
+.admin-tabs{display:flex;gap:.5rem;margin-bottom:1.25rem;flex-wrap:wrap}

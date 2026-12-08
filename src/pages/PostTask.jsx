@@ -19,6 +19,7 @@ export default function PostTask() {
     e.preventDefault();
     setError('');
     if (!profile) { setError('Your account is not fully set up yet. Open My Tasks and press Try again.'); return; }
+    if (profile.suspended) { setError('Your account is suspended, so you cannot post tasks right now.'); return; }
 
     const problem = taskProblem(task);
     if (problem) { setError(problem); return; }

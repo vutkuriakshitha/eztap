@@ -247,6 +247,9 @@ export async function getHelperSummary(helperId) {
     name: profile?.name,
     verified: !!profile?.verified,
     trusted: !!profile?.trusted,
+    phoneVerified: !!profile?.phoneVerified,
+    idChecked: !!profile?.idChecked,
+    suspended: !!profile?.suspended,
     vouchCount: countedVouches(vouches).length,
     skills: profile?.skills || '',
     ratingAvg: avg,
@@ -337,6 +340,38 @@ export async function decideTrust(uid, approve, note) {
   });
   if (approve) batch.update(doc(db, 'users', uid), { trusted: true });
   await batch.commit();
+}
+
+/* ---------- REPORTS AND SUSPENSION (admin) ---------- */
+
+export const REPORT_REASONS = {
+  fake: 'Fake or misleading profile',
+  'no-show': 'Did not show up',
+  rude: 'Rude or unsafe behaviour',
+  scam: 'Asked for money outside EZTAP / scam',
+  other: 'Something else',
+};
+
+// One report per person per profile. Only admins can read reports.
+export async function reportUser({ reporterUid, reporterName, reportedUid, reportedName, reason, details }) {
+  await setDoc(doc(db, 'reports', `${reporterUid}_${reportedUid}`), {
+    reporterUid, reporterName, reportedUid, reportedName: (reportedName || 'Member').slice(0, 60),
+    reason, details: (details || '').slice(0, 500), status: 'open', createdAt: serverTimestamp(),
+  });
+}
+
+export async function getOpenReports() {
+  const q = query(collection(db, 'reports'), where('status', '==', 'open'));
+  return mapDocs(await getDocs(q)).sort(byNewest);
+}
+
+export async function markReportReviewed(reportId) {
+  await updateDoc(doc(db, 'reports', reportId), { status: 'reviewed', reviewedAt: serverTimestamp() });
+}
+
+// Admin only (enforced by the rules). A suspended account cannot post, apply, review, vouch or be hired.
+export async function setSuspended(uid, suspended) {
+  await updateDoc(doc(db, 'users', uid), { suspended });
 }
 
 /* ---------- COMMUNITY VOUCHES ---------- */

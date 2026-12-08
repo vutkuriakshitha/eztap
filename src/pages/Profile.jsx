@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getMyTrustRequest, requestTrust, cleanPhone, CITIES, LIMITS } from '../lib/data';
+import { getMyTrustRequest, requestTrust, cleanPhone, CITIES, LIMITS, getVouchesForHelper, countedVouches } from '../lib/data';
+import PhoneVerifyCard from '../components/PhoneVerifyCard';
+import TrustLevel from '../components/TrustLevel';
 
 // The profile page needs a loaded profile. If setup failed, the dashboard explains and offers a retry.
 export default function Profile() {
@@ -21,6 +23,13 @@ function ProfileForm() {
   const [trustReq, setTrustReq] = useState(undefined); // undefined = loading, null = none
   const [phone, setPhone] = useState('');
   const [proof, setProof] = useState('');
+  const [vouchCount, setVouchCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    getVouchesForHelper(user.uid).then((v) => { if (active) setVouchCount(countedVouches(v).length); }).catch(() => {});
+    return () => { active = false; };
+  }, [user.uid]);
 
   useEffect(() => {
     let active = true;
@@ -75,6 +84,15 @@ function ProfileForm() {
         {msg && <div className="form-success">{msg}</div>}
         {err && <div className="form-error">{err}</div>}
 
+        {profile.suspended && (
+          <div className="form-error" role="alert">Your account is suspended by the EZTAP team. You cannot post tasks or apply until this is reviewed.</div>
+        )}
+
+        <div className="card">
+          <h3 style={{ marginBottom: '.75rem' }}>Your trust level</h3>
+          <TrustLevel profile={profile} vouchCount={vouchCount} />
+        </div>
+
         <div className="card">
           <h3 style={{ marginBottom: '.5rem' }}>
             Verification {profile?.verified && <span className="badge verified-b" style={{ display: 'inline-flex', marginLeft: 8 }}>✔ Verified</span>}
@@ -93,6 +111,8 @@ function ProfileForm() {
             </>
           )}
         </div>
+
+        <PhoneVerifyCard />
 
         <div className="card">
           <h3 style={{ marginBottom: '.5rem' }}>

@@ -108,6 +108,9 @@ export default function Navbar() {
         </div>
       </div>
     </nav>
+    {profile?.suspended && (
+      <div className="suspended-banner" role="alert">Your account is suspended by the EZTAP team. You cannot post, apply, review or vouch until it is reviewed.</div>
+    )}
     {modeError && <div className="form-error" role="alert" style={{ margin: '.5rem auto', maxWidth: 1100 }}>{modeError}</div>}
     <nav className="mobile-tabs" aria-label="Main">
       {!user && (

@@ -103,6 +103,8 @@ export default function TaskDetail() {
     setApplying(true);
     setActionMsg(''); setActionError('');
     try {
+      // The rules read "email verified" from the login token, so make sure it is fresh.
+      if (!user.emailVerified) { await user.reload(); await user.getIdToken(true); }
       await applyToTask(task, { uid: user.uid, name: profile.name, message: applyMessage.trim() });
       await notify(task.customerId, user.uid, `${profile.name} applied to "${task.title}"`, taskId);
       setMyApplied(true);
@@ -252,11 +254,20 @@ export default function TaskDetail() {
             {user && myApplied && (
               <p style={{ color: 'var(--green)', fontWeight: 600 }}>✓ You've already applied to this task.</p>
             )}
-            {user && !myApplied && (
+            {user && !myApplied && profile?.suspended && (
+              <p style={{ color: 'var(--text2)' }}>Your account is suspended, so you cannot apply right now.</p>
+            )}
+            {user && !myApplied && !profile?.suspended && !profile?.verified && (
+              <p style={{ color: 'var(--text2)' }}>
+                To keep customers safe, helpers must verify their email before applying.{' '}
+                <Link to="/profile" style={{ color: 'var(--primary)', fontWeight: 600 }}>Verify my email</Link> (one click with Google).
+              </p>
+            )}
+            {user && !myApplied && !profile?.suspended && profile?.verified && (
               <form onSubmit={handleApply}>
-                {!profile?.verified && (
+                {!profile?.phoneVerified && (
                   <p style={{ fontSize: '.82rem', color: 'var(--text2)', marginBottom: '.75rem' }}>
-                    Tip: customers prefer verified helpers. <Link to="/profile" style={{ color: 'var(--primary)', fontWeight: 600 }}>Verify your email</Link> to get a badge.
+                    Tip: customers prefer helpers with more checks. <Link to="/profile" style={{ color: 'var(--primary)', fontWeight: 600 }}>Verify your phone</Link> to get the 📱 badge.
                   </p>
                 )}
                 <div className="field">
@@ -291,7 +302,7 @@ export default function TaskDetail() {
                     <div>
                       <Link to={`/helpers/${app.helperId}`} className="applicant-name">{app.helperName}</Link>
                       <div className="applicant-badges">
-                        <Badges trusted={app.trusted} verified={app.verified} vouchCount={app.vouchCount} showUnverified />
+                        <Badges trusted={app.trusted} idChecked={app.idChecked} phoneVerified={app.phoneVerified} verified={app.verified} vouchCount={app.vouchCount} suspended={app.suspended} showUnverified />
                         {app.ratingCount > 0
                           ? <span className="rating-chip"><Stars value={app.ratingAvg} size=".8rem" /> {app.ratingAvg.toFixed(1)} ({app.ratingCount})</span>
                           : <span className="rating-chip rating-new">New helper · no reviews yet</span>}
@@ -301,7 +312,7 @@ export default function TaskDetail() {
                   </div>
                   <div className="applicant-actions">
                     <Link to={`/helpers/${app.helperId}`} className="btn btn-outline">View profile</Link>
-                    <button className="btn btn-solid" disabled={busy} onClick={() => handleHire(app)}>{busy ? 'Please wait…' : 'Hire'}</button>
+                    <button className="btn btn-solid" disabled={busy || app.suspended} title={app.suspended ? 'This account is suspended' : undefined} onClick={() => handleHire(app)}>{busy ? 'Please wait…' : 'Hire'}</button>
                   </div>
                 </div>
                 {app.skills && <div className="applicant-skills">{app.skills}</div>}
