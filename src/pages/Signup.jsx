@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { CITIES, nameProblem } from '../lib/data';
 
 export default function Signup() {
   const [mode, setMode] = useState('customer');
@@ -30,15 +31,21 @@ export default function Signup() {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+    const badName = nameProblem(name);
+    if (badName) {
+      setError(badName);
+      return;
+    }
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
     }
     setLoading(true);
     try {
-      await signup({ name, email, password, mode, city });
+      await signup({ name: name.trim(), email: email.trim(), password, mode, city });
       navigate('/profile');
     } catch (err) {
+      console.error('Sign-up failed:', err);
       setError(friendlyError(err.code));
     } finally {
       setLoading(false);
@@ -70,26 +77,22 @@ export default function Signup() {
 
         <form onSubmit={handleSubmit}>
           <div className="field">
-            <label>Full name</label>
-            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Priya Krishnamurthy" />
+            <label htmlFor="su-name">Full name</label>
+            <input id="su-name" autoComplete="name" required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Priya Krishnamurthy" />
           </div>
           <div className="field">
-            <label>Email</label>
-            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+            <label htmlFor="su-email">Email</label>
+            <input id="su-email" autoComplete="email" required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
           </div>
           <div className="field">
-            <label>City</label>
-            <select value={city} onChange={(e) => setCity(e.target.value)}>
-              <option>Hyderabad</option>
-              <option>Mumbai</option>
-              <option>Bangalore</option>
-              <option>Delhi</option>
-              <option>Chennai</option>
+            <label htmlFor="su-city">City</label>
+            <select id="su-city" value={city} onChange={(e) => setCity(e.target.value)}>
+              {CITIES.map((c) => <option key={c}>{c}</option>)}
             </select>
           </div>
           <div className="field">
-            <label>Password</label>
-            <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" />
+            <label htmlFor="su-password">Password</label>
+            <input id="su-password" autoComplete="new-password" required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" />
           </div>
           <button className="btn btn-solid btn-block btn-lg" disabled={loading}>
             {loading ? 'Creating account…' : 'Create account'}
@@ -110,6 +113,7 @@ function friendlyError(code) {
     case 'auth/invalid-email': return 'That email address looks invalid.';
     case 'auth/weak-password': return 'Password is too weak — use at least 6 characters.';
     case 'auth/operation-not-allowed': return 'Google sign-in is not enabled in Firebase yet (Authentication → Sign-in method → Google).';
+    case 'auth/network-request-failed': return 'Network problem. Check your internet and try again.';
     case 'auth/unauthorized-domain': return 'This website address is not authorised in Firebase (Authentication → Settings → Authorized domains).';
     default: return 'Something went wrong. Please try again.';
   }

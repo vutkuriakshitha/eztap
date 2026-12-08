@@ -1,31 +1,64 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { getOpenTasks, CATEGORIES } from '../lib/data';
+import { useAuth } from '../context/AuthContext';
+import { getOpenTasks, CATEGORIES, CITIES } from '../lib/data';
 
+// Filters live in the URL (?city=&category=&q=), so links from the landing page and the
+// back button both work. City and category are filtered by Firestore; the text search
+// filters the loaded tasks in the browser (Firestore has no full-text search).
 export default function BrowseTasks() {
+  const { profile } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const category = CATEGORIES.includes(params.get('category')) ? params.get('category') : '';
+  const cityParam = params.get('city');
+  // Default to the user's own city; "all" shows every city.
+  const city = cityParam === 'all' ? '' : (CITIES.includes(cityParam) ? cityParam : (profile?.city || ''));
+  const q = params.get('q') || '';
+
   const [tasks, setTasks] = useState([]);
+  const [cursor, setCursor] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const [category, setCategory] = useState('All');
-  const [params] = useSearchParams();
-  const q = (params.get('q') || '').toLowerCase();
+  const [search, setSearch] = useState(q);
 
   useEffect(() => {
     let active = true;
-    getOpenTasks()
-      .then((data) => { if (active) setTasks(data); })
-      .catch(() => { if (active) setError('Could not load tasks right now.'); })
+    setLoading(true); setError('');
+    getOpenTasks({ city, category })
+      .then((page) => { if (active) { setTasks(page.tasks); setCursor(page.cursor); setHasMore(page.hasMore); } })
+      .catch((e) => { console.error('Browse load failed:', e); if (active) setError('Could not load tasks right now.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [city, category]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const page = await getOpenTasks({ city, category, cursor });
+      setTasks((t) => [...t, ...page.tasks]);
+      setCursor(page.cursor);
+      setHasMore(page.hasMore);
+    } catch (e) {
+      console.error('Load more failed:', e);
+      setError('Could not load more tasks.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  function setParam(key, value) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value); else next.delete(key);
+    setParams(next, { replace: true });
+  }
 
   const filtered = useMemo(() => {
-    return tasks.filter((t) => {
-      const matchesCat = category === 'All' || t.category === category;
-      const matchesQ = !q || t.title.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
-      return matchesCat && matchesQ;
-    });
-  }, [tasks, category, q]);
+    const needle = q.trim().toLowerCase();
+    if (!needle) return tasks;
+    return tasks.filter((t) => `${t.title} ${t.description} ${t.category}`.toLowerCase().includes(needle));
+  }, [tasks, q]);
 
   return (
     <>
@@ -37,21 +70,34 @@ export default function BrowseTasks() {
       </div>
 
       <div className="app-shell">
-        <div className="field" style={{ maxWidth: 280, marginBottom: '1.5rem' }}>
-          <label>Filter by category</label>
-          <select value={category} onChange={(e) => setCategory(e.target.value)}>
-            <option>All</option>
-            {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-          </select>
+        <div className="browse-filters" style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '1.5rem', alignItems: 'flex-end' }}>
+          <form className="field" style={{ flex: '2 1 240px', margin: 0 }} onSubmit={(e) => { e.preventDefault(); setParam('q', search.trim()); }} role="search">
+            <label htmlFor="browse-q">Search</label>
+            <input id="browse-q" type="search" value={search} onChange={(e) => { setSearch(e.target.value); if (!e.target.value) setParam('q', ''); }} placeholder="e.g. tap, cleaning, maths" />
+          </form>
+          <div className="field" style={{ flex: '1 1 160px', margin: 0 }}>
+            <label htmlFor="browse-city">City</label>
+            <select id="browse-city" value={city || 'all'} onChange={(e) => setParam('city', e.target.value)}>
+              <option value="all">All cities</option>
+              {CITIES.map((c) => <option key={c}>{c}</option>)}
+            </select>
+          </div>
+          <div className="field" style={{ flex: '1 1 200px', margin: 0 }}>
+            <label htmlFor="browse-category">Category</label>
+            <select id="browse-category" value={category} onChange={(e) => setParam('category', e.target.value)}>
+              <option value="">All categories</option>
+              {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+            </select>
+          </div>
         </div>
 
         {loading && <div className="loading-wrap">Loading tasks…</div>}
-        {error && <div className="form-error">{error}</div>}
+        {error && <div className="form-error" role="alert">{error}</div>}
 
         {!loading && !error && filtered.length === 0 && (
           <div className="empty-state">
-            <h3>No open tasks right now</h3>
-            <p>Check back soon, or try a different category.</p>
+            <h3>No open tasks match</h3>
+            <p>Try another city or category, or clear the search.</p>
           </div>
         )}
 
@@ -74,6 +120,12 @@ export default function BrowseTasks() {
             </Link>
           ))}
         </div>
+
+        {!loading && hasMore && (
+          <div style={{ textAlign: 'center', marginTop: '1.5rem' }}>
+            <button className="btn btn-outline" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more tasks'}</button>
+          </div>
+        )}
       </div>
     </>
   );

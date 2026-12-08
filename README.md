@@ -6,65 +6,110 @@ A hyperlocal task marketplace. Customers post tasks, nearby helpers apply, the c
 
 **Stack:** React 19, Vite, React Router, Firebase Auth, Firestore, Firebase Hosting
 
+EZTAP has no AI features. Applicants are ranked by a simple rule (`trustScore` in `src/components/Badges.jsx`): Trusted, then community trusted, then verified, then rating.
+
 ## Features
 
 - One account for everyone, with a navbar switch between *Get tasks done* (customer) and *Earn as helper*
-- Email/password and Google sign-in, plus password reset
-- Post tasks with category, description, budget and city; browse open tasks and apply with a message
-- Hiring flow enforced by security rules: `open → assigned → in-progress → completed` (or `cancelled`)
+- Email/password and Google sign-in, email verification and password reset
+- Post tasks with category, description, budget, city and area; edit them while open
+- Browse open tasks by city and category, with search and "Load more"
+- Hiring flow enforced by security rules: `open → assigned → in-progress → completed`
+  - the customer can cancel at any point before completion
+  - the hired helper can withdraw before starting, and can say "I've finished" for the customer to confirm
+- Private contact details (full address, phone numbers) visible only to the customer and the hired helper
 - Star reviews after completion, and public helper profiles with review history
 - Trust levels:
   - **Verified**: confirmed email or Google account
   - **Trusted**: helper submits phone and proof, an admin approves it
-  - **Community trusted**: vouches from verified members or past customers
-- In-app notifications and an admin page for reviewing Trusted requests
+  - **Community trusted**: vouches from customers who hired the helper for a completed task
+- Live in-app notifications (applied, hired, filled by someone else, started, finished, cancelled, reviewed) and an admin page for Trusted requests
 
 ## Design notes
 
-- All Firestore access lives in `src/lib/data.js`, so pages never call Firestore directly.
-- `firestore.rules` is the real backend logic. It validates every status transition, stops users granting themselves `verified` or `trusted`, keeps phone numbers in a private `trustRequests` collection, and limits who can read applications.
+- All Firestore access lives in `src/lib/data.js`, so pages never call Firestore directly. Shared limits and lists are in `src/lib/validation.js`.
+- `firestore.rules` is the real backend. It:
+  - validates every status move and who may make it
+  - checks every field: allowed keys, text lengths, budget 1 to 100,000, category and city from fixed lists
+  - makes names on tasks, applications, reviews and vouches match the writer's own profile, and blocks names like "admin" or "EZTAP"
+  - keeps emails off public profiles, and phone numbers / exact addresses in private documents
+  - only lets people notify someone they share a task or a vouch with (or an admin), with short text and in-app links only
 - Admins are accounts with a document in the `admins` collection. That collection is not writable from the client.
+- Pages are loaded on demand (`React.lazy`), and Firebase / React are split into their own cached files.
 
 ## Project structure
 
 ```
 src/
-  pages/        One component per route
-  components/   Navbar, Footer, Onboarding, Badges, ProtectedRoute
+  pages/        One component per route (plus NotFound)
+  components/   Navbar, Footer, Onboarding, Badges, Stars, TaskFields, ErrorBoundary, ProtectedRoute
   context/      AuthContext (Firebase Auth + Firestore profile)
-  lib/          firebase.js (init), data.js (Firestore reads/writes)
+  lib/          firebase.js (init), data.js (Firestore reads/writes), validation.js, taskForm.js
   styles/       global, landing and onboarding CSS
+tests/rules/    Security rules tests (Firestore emulator)
+e2e/            End-to-end browser tests (Playwright + emulators)
+scripts/        One-time maintenance scripts
 firestore.rules         Security rules
 firestore.indexes.json  Composite indexes
-firebase.json           Hosting + Firestore config
+firebase.json           Hosting, headers, Firestore and emulator config
 ```
 
 ## Run locally
 
-1. Create a Firebase project, register a web app, and enable **Email/Password** and **Google** under Authentication. Create a Firestore database.
-2. Copy the env template and fill in your web app config:
-   ```bash
-   cp .env.example .env.local
-   ```
-3. Install and start:
-   ```bash
-   npm install
-   npm run dev
-   ```
-4. To use the admin page, sign in, open `/admin` to see your user ID, then create a document with that ID in the Firestore `admins` collection.
+You need Node 22 and, for the emulators and tests, Java 11 or newer.
+
+**Option A, no Firebase project needed (emulators):**
+
+```bash
+npm install
+npm run emulators            # terminal 1
+VITE_USE_EMULATORS=true npm run dev   # terminal 2 (Windows: set VITE_USE_EMULATORS=true && npm run dev)
+```
+
+**Option B, your real Firebase project:**
+
+1. Create a Firebase project, register a web app, enable **Email/Password** and **Google** under Authentication, and create a Firestore database.
+2. `cp .env.example .env.local` and fill in your web app config. If a value is missing, the app shows which one.
+3. `npm install` then `npm run dev`.
+
+To use the admin page, sign in, open `/admin` to see your user ID, then create a document with that ID in the Firestore `admins` collection.
+
+## Tests
+
+```bash
+npm run lint
+npm test             # unit and component tests (Vitest)
+npm run test:rules   # 37 security rules tests (Firestore emulator)
+npm run test:e2e     # full customer + helper journey in a real browser (emulators)
+```
+
+If Playwright cannot download its browser, point it at an installed Chrome: `PW_CHROME_PATH=/usr/bin/google-chrome npm run test:e2e`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every push and pull request.
 
 ## Deploy
 
 ```bash
-npm run build
-npx firebase-tools login
-npx firebase-tools deploy
+npx firebase login
+npm run deploy       # builds, then deploys the site, security rules and indexes
 ```
 
-This publishes the site, the security rules and the indexes. `deploy.bat` runs the same steps on Windows.
+`deploy.bat` runs the same steps on Windows. New indexes can take a few minutes to build after deploying.
+
+## Production checklist (one-time, in the consoles)
+
+1. **Remove old public emails.** Earlier versions saved each user's email on their public profile. Run once:
+   `GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json node scripts/remove-public-emails.mjs eztap-8a876`
+   (key from Project settings → Service accounts; keep it outside the repo). Users who log in are also cleaned automatically.
+2. **Email links open inside EZTAP.** Authentication → Templates → edit the template → Customize action URL → `https://<your-domain>/reset-password`.
+3. **Authorized domains.** Authentication → Settings → keep only your real domains and `localhost`.
+4. **App Check (recommended).** Create a reCAPTCHA v3 key, register it under App Check, put it in `VITE_RECAPTCHA_V3_SITE_KEY`, deploy, watch the metrics for a few days, then press **Enforce** for Firestore and Authentication.
+5. **API key restrictions.** Google Cloud console → APIs & Services → Credentials → restrict the browser key to your website domains.
+6. **Budget alert.** Google Cloud console → Billing → Budgets & alerts.
 
 ## Not built yet
 
 - Real payments (Razorpay/Stripe integration)
-- Government ID / KYC verification (Requires paid subscription)
-
+- Government ID / KYC verification and phone OTP
+- Chat between customer and helper
+- Admin moderation of tasks and reviews

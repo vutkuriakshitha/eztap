@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
   getTasksByCustomer, getTasksByHelper, getApplicationsByHelper,
-  getApplicationsForCustomer, getTask,
+  getApplicationsForCustomer, getTasksByIds,
 } from '../lib/data';
 
 const STATUS_LABEL = {
@@ -55,7 +55,8 @@ function GetStarted({ items }) {
 }
 
 export default function Dashboard() {
-  const { user, profile } = useAuth();
+  const { user, profile, loading: authLoading, setupError, retrySetup } = useAuth();
+  const [retrying, setRetrying] = useState(false);
   const mode = profile?.mode || 'customer';
   const isHelper = mode === 'helper';
 
@@ -74,7 +75,8 @@ export default function Dashboard() {
       try {
         if (isHelper) {
           const [mine, apps] = await Promise.all([getTasksByHelper(user.uid), getApplicationsByHelper(user.uid)]);
-          const details = (await Promise.all(apps.map((a) => getTask(a.taskId)))).filter(Boolean);
+          // One batched read instead of one read per application.
+          const details = await getTasksByIds(apps.map((a) => a.taskId));
           if (active) { setAssigned(mine); setApplied(details); }
         } else {
           const [tasks, apps] = await Promise.all([getTasksByCustomer(user.uid), getApplicationsForCustomer(user.uid)]);
@@ -82,7 +84,8 @@ export default function Dashboard() {
           apps.forEach((a) => { c[a.taskId] = (c[a.taskId] || 0) + 1; });
           if (active) { setPosted(tasks); setCounts(c); }
         }
-      } catch {
+      } catch (e) {
+        console.error('Dashboard load failed:', e);
         if (active) setError('Could not load your tasks. Please refresh.');
       } finally {
         if (active) setLoading(false);
@@ -91,6 +94,27 @@ export default function Dashboard() {
     if (user && profile) load();
     return () => { active = false; };
   }, [user, profile, isHelper]);
+
+  // Logged in, but the profile could not be loaded or created: show why, with a retry button,
+  // instead of "Loading…" forever.
+  if (user && !profile && !authLoading) {
+    return (
+      <div className="app-shell" style={{ maxWidth: 560 }}>
+        <div className="card">
+          <h3 style={{ marginBottom: '.5rem' }}>We could not finish setting up your account</h3>
+          <p style={{ color: 'var(--text2)', marginBottom: '1rem' }}>
+            This is usually a network problem. Check your internet connection and try again.
+            {setupError && <><br /><small>Details: {setupError}</small></>}
+          </p>
+          <button
+            className="btn btn-solid"
+            disabled={retrying}
+            onClick={async () => { setRetrying(true); try { await retrySetup(); } catch { /* error shown above */ } finally { setRetrying(false); } }}
+          >{retrying ? 'Trying…' : 'Try again'}</button>
+        </div>
+      </div>
+    );
+  }
 
   const list = isHelper ? (tab === 'assigned' ? assigned : applied) : posted;
   const waiting = posted.filter((t) => t.status === 'open' && counts[t.id]).length;
@@ -151,9 +175,13 @@ export default function Dashboard() {
             <TaskCard
               key={task.id}
               task={task}
-              extra={!isHelper && task.status === 'open' && (
-                <span className="applicant-count">{counts[task.id] || 0} applicant{(counts[task.id] || 0) === 1 ? '' : 's'}</span>
-              )}
+              extra={isHelper
+                ? (tab === 'applied' && task.status !== 'open' && task.helperId !== user.uid && (
+                  <span className="applicant-count">{task.status === 'cancelled' ? 'Cancelled' : 'Filled by another helper'}</span>
+                ))
+                : (task.status === 'open' && (
+                  <span className="applicant-count">{counts[task.id] || 0} applicant{(counts[task.id] || 0) === 1 ? '' : 's'}</span>
+                ))}
             />
           ))}
         </div>

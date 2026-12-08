@@ -29,7 +29,7 @@ const SIDES = {
 
 const BADGES = [
   ['verified-b', '✔ Verified', 'Signed in with Google or a confirmed email.'],
-  ['community-b', '🤝 Community trusted', 'Vouched for by other members or past customers.'],
+  ['community-b', '🤝 Community trusted', 'Vouched for by customers who hired them.'],
   ['trusted-b', '★ Trusted', 'Reviewed by hand by the EZTAP team.'],
 ];
 

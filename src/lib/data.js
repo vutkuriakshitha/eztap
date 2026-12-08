@@ -1,21 +1,31 @@
 // All Firestore reads/writes for EZTAP live here, so pages stay simple.
+// Every write is checked again by firestore.rules, which is the real backend.
 
 import {
-  collection, doc, addDoc, updateDoc, getDoc, getDocs, setDoc,
-  query, where, orderBy, serverTimestamp, onSnapshot, writeBatch, deleteDoc,
+  collection, doc, updateDoc, getDoc, getDocs, setDoc,
+  query, where, orderBy, limit, startAfter, serverTimestamp, onSnapshot, writeBatch, deleteDoc,
+  deleteField, documentId, getCountFromServer,
 } from 'firebase/firestore';
 import { db } from './firebase';
 
 const byNewest = (a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
 const mapDocs = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
+import { CITIES, LIMITS, safeName } from './validation';
+
+// Re-exported so pages can keep importing everything from one place.
+export { CATEGORIES, CITIES, LIMITS, nameProblem, safeName, cleanPhone } from './validation';
+
 /* ---------- USERS ---------- */
 
-export async function createUserProfile(uid, data) {
+// Public profile. Email is deliberately NOT stored here: everything in /users is public.
+export async function createUserProfile(uid, { name, mode, city }) {
   await setDoc(doc(db, 'users', uid), {
+    name: safeName(name),
+    mode: mode === 'helper' ? 'helper' : 'customer',
+    city: CITIES.includes(city) ? city : 'Hyderabad',
     skills: '',
     bio: '',
-    ...data,
     verified: false,
     createdAt: serverTimestamp(),
   });
@@ -29,45 +39,80 @@ export async function getUserProfile(uid) {
   return p;
 }
 
+// Every profile write also removes the old public `email` field, if an older account still has one.
 export async function updateUserProfile(uid, fields) {
-  await updateDoc(doc(db, 'users', uid), fields);
+  await updateDoc(doc(db, 'users', uid), { ...fields, email: deleteField() });
 }
 
 /* ---------- TASKS ---------- */
 
-const CATEGORIES = [
-  'Cleaning', 'Cooking Help', 'Plumbing', 'Electrical', 'Tutoring',
-  'Beauty Services', 'Gardening', 'Tech Support', 'Pet Care', 'Delivery',
-  'Home Repair', 'Carpentry', 'Appliance Repair', 'Elderly Care',
-  'Babysitting', 'Event Help', 'Photography', 'Car Wash',
-  'Laundry & Ironing', 'Fitness Trainer', 'Other',
-];
-
-export { CATEGORIES };
-
-export async function createTask(taskData) {
-  const ref = await addDoc(collection(db, 'tasks'), {
+// Creates the public task and its private contact details in one atomic batch.
+export async function createTask(taskData, contact = {}) {
+  const ref = doc(collection(db, 'tasks'));
+  const batch = writeBatch(db);
+  batch.set(ref, {
     ...taskData,
     status: 'open',
     createdAt: serverTimestamp(),
     helperId: null,
     helperName: null,
   });
+  batch.set(doc(db, 'tasks', ref.id, 'private', 'contact'), {
+    fullAddress: contact.fullAddress || '',
+    customerPhone: contact.customerPhone || '',
+    helperPhone: '',
+  });
+  await batch.commit();
   return ref.id;
 }
 
-export async function getOpenTasks() {
-  const q = query(
-    collection(db, 'tasks'),
-    where('status', '==', 'open'),
-    orderBy('createdAt', 'desc')
-  );
-  return mapDocs(await getDocs(q));
+export const PAGE_SIZE = 20;
+
+// One page of open tasks, newest first, optionally filtered by city and category.
+// Pass the `cursor` from the previous page to get the next one.
+export async function getOpenTasks({ city, category, cursor, pageSize = PAGE_SIZE } = {}) {
+  const parts = [where('status', '==', 'open')];
+  if (city) parts.push(where('city', '==', city));
+  if (category) parts.push(where('category', '==', category));
+  parts.push(orderBy('createdAt', 'desc'));
+  if (cursor) parts.push(startAfter(cursor));
+  parts.push(limit(pageSize));
+  const snap = await getDocs(query(collection(db, 'tasks'), ...parts));
+  return {
+    tasks: mapDocs(snap),
+    cursor: snap.docs[snap.docs.length - 1] || null,
+    hasMore: snap.docs.length === pageSize,
+  };
+}
+
+// Counts on the server, without downloading the tasks.
+export async function countOpenTasks() {
+  const snap = await getCountFromServer(query(collection(db, 'tasks'), where('status', '==', 'open')));
+  return snap.data().count;
 }
 
 export async function getTask(taskId) {
   const snap = await getDoc(doc(db, 'tasks', taskId));
   return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+}
+
+// Live updates for the task page, so status changes show without a refresh.
+export function listenToTask(taskId, callback, onError) {
+  return onSnapshot(
+    doc(db, 'tasks', taskId),
+    (snap) => callback(snap.exists() ? { id: snap.id, ...snap.data() } : null),
+    onError,
+  );
+}
+
+// Many tasks in a few reads (Firestore allows up to 30 ids per `in` query).
+export async function getTasksByIds(ids) {
+  const unique = [...new Set(ids)];
+  const chunks = [];
+  for (let i = 0; i < unique.length; i += 30) chunks.push(unique.slice(i, i + 30));
+  const results = await Promise.all(chunks.map((c) =>
+    getDocs(query(collection(db, 'tasks'), where(documentId(), 'in', c)))));
+  return results.flatMap(mapDocs).sort(byNewest);
 }
 
 export async function getTasksByCustomer(customerId) {
@@ -80,6 +125,11 @@ export async function getTasksByHelper(helperId) {
   return mapDocs(await getDocs(q)).sort(byNewest);
 }
 
+// Customer edits the details of an open task.
+export async function updateTaskDetails(taskId, fields) {
+  await updateDoc(doc(db, 'tasks', taskId), fields);
+}
+
 // Status moves are enforced again by the security rules.
 export async function updateTaskStatus(taskId, status) {
   await updateDoc(doc(db, 'tasks', taskId), { status });
@@ -88,7 +138,10 @@ export async function updateTaskStatus(taskId, status) {
 // Permanently removes a task. The UI only offers this while nobody has applied;
 // the security rules additionally require the task to still be open and owned by the caller.
 export async function deleteTask(taskId) {
-  await deleteDoc(doc(db, 'tasks', taskId));
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'tasks', taskId, 'private', 'contact'));
+  batch.delete(doc(db, 'tasks', taskId));
+  await batch.commit();
 }
 
 export async function cancelTask(taskId) {
@@ -98,6 +151,31 @@ export async function cancelTask(taskId) {
 // Fails (permission-denied) if the task is no longer open or the helper never applied.
 export async function assignHelperToTask(taskId, helperId, helperName) {
   await updateDoc(doc(db, 'tasks', taskId), { helperId, helperName, status: 'assigned' });
+}
+
+// Hired helper backs out before starting: the task goes back to open for other applicants.
+export async function withdrawFromTask(taskId) {
+  await updateDoc(doc(db, 'tasks', taskId), { status: 'open', helperId: null, helperName: null });
+}
+
+// Hired helper says the work is finished; the customer still confirms completion.
+export async function markHelperDone(taskId) {
+  await updateDoc(doc(db, 'tasks', taskId), { helperDone: true });
+}
+
+/* ---------- PRIVATE CONTACT DETAILS (customer + hired helper only) ---------- */
+
+export async function getTaskContact(taskId) {
+  const snap = await getDoc(doc(db, 'tasks', taskId, 'private', 'contact'));
+  return snap.exists() ? snap.data() : null;
+}
+
+export async function saveCustomerContact(taskId, { fullAddress, customerPhone }) {
+  await setDoc(doc(db, 'tasks', taskId, 'private', 'contact'), { fullAddress, customerPhone }, { merge: true });
+}
+
+export async function saveHelperPhone(taskId, helperPhone) {
+  await updateDoc(doc(db, 'tasks', taskId, 'private', 'contact'), { helperPhone });
 }
 
 /* ---------- APPLICATIONS ---------- */
@@ -110,7 +188,7 @@ export async function applyToTask(task, helper) {
     customerId: task.customerId,
     helperId: helper.uid,
     helperName: helper.name,
-    message: helper.message || '',
+    message: (helper.message || '').slice(0, LIMITS.message),
     createdAt: serverTimestamp(),
   });
 }
@@ -156,6 +234,9 @@ export async function getReviewsForHelper(helperId) {
   return mapDocs(await getDocs(q));
 }
 
+// Only "worked with" vouches count: anyone could add the older "verified member" kind.
+export const countedVouches = (vouches) => vouches.filter((v) => v.type === 'worked');
+
 export async function getHelperSummary(helperId) {
   const [profile, reviews, tasks, vouches] = await Promise.all([
     getUserProfile(helperId), getReviewsForHelper(helperId), getTasksByHelper(helperId), getVouchesForHelper(helperId),
@@ -163,9 +244,10 @@ export async function getHelperSummary(helperId) {
   const count = reviews.length;
   const avg = count ? reviews.reduce((s, r) => s + r.rating, 0) / count : null;
   return {
+    name: profile?.name,
     verified: !!profile?.verified,
     trusted: !!profile?.trusted,
-    vouchCount: vouches.length,
+    vouchCount: countedVouches(vouches).length,
     skills: profile?.skills || '',
     ratingAvg: avg,
     ratingCount: count,
@@ -191,20 +273,28 @@ export async function getPublicHelperProfile(uid) {
 }
 
 /* ---------- NOTIFICATIONS ---------- */
+// The rules only allow notifications between people who share a task, a vouch,
+// or from an admin. Text is max 200 characters; links only point inside the app.
 
 export async function notify(toUid, fromUid, text, taskId, link) {
+  if (!toUid || toUid === fromUid) return;
   try {
-    await addDoc(collection(db, 'notifications'), {
-      toUid, fromUid, text, taskId: taskId || '', link: link || '', read: false, createdAt: serverTimestamp(),
+    await setDoc(doc(collection(db, 'notifications')), {
+      toUid, fromUid, text: String(text).slice(0, 200), taskId: taskId || '', link: link || '',
+      read: false, createdAt: serverTimestamp(),
     });
-  } catch {
+  } catch (e) {
     // A failed notification must never block the main action.
+    console.error('Notification failed:', e);
   }
 }
 
 export function listenToNotifications(uid, callback) {
   const q = query(collection(db, 'notifications'), where('toUid', '==', uid));
-  return onSnapshot(q, (snap) => callback(mapDocs(snap).sort(byNewest)), () => callback([]));
+  return onSnapshot(q, (snap) => callback(mapDocs(snap).sort(byNewest)), (e) => {
+    console.error('Notifications listener failed:', e);
+    callback([]);
+  });
 }
 
 export async function markNotificationRead(id) {
@@ -215,7 +305,7 @@ export async function markNotificationRead(id) {
 
 export async function requestTrust(uid, { name, email, phone, proof }) {
   await setDoc(doc(db, 'trustRequests', uid), {
-    uid, name, email, phone, proof, status: 'pending', createdAt: serverTimestamp(),
+    uid, name, email: email || '', phone, proof, status: 'pending', createdAt: serverTimestamp(),
   });
 }
 
@@ -242,7 +332,7 @@ export async function decideTrust(uid, approve, note) {
   const batch = writeBatch(db);
   batch.update(doc(db, 'trustRequests', uid), {
     status: approve ? 'approved' : 'rejected',
-    note: note || '',
+    note: (note || '').slice(0, 300),
     reviewedAt: serverTimestamp(),
   });
   if (approve) batch.update(doc(db, 'users', uid), { trusted: true });
@@ -256,11 +346,11 @@ export async function getVouchesForHelper(helperUid) {
   return mapDocs(await getDocs(q)).sort(byNewest);
 }
 
-// `type` is 'worked' (voucher hired this helper; needs taskId) or 'verified' (voucher is a verified member).
-export async function addVouch({ voucherUid, voucherName, helperUid, type, taskId, note }) {
-  const data = { voucherUid, voucherName, helperUid, type, note: note || '', createdAt: serverTimestamp() };
-  if (type === 'worked') data.taskId = taskId;
-  await setDoc(doc(db, 'vouches', `${voucherUid}_${helperUid}`), data);
+// Only a customer who hired this helper for a completed task can vouch ("worked with").
+export async function addVouch({ voucherUid, voucherName, helperUid, taskId, note }) {
+  await setDoc(doc(db, 'vouches', `${voucherUid}_${helperUid}`), {
+    voucherUid, voucherName, helperUid, type: 'worked', taskId, note: (note || '').slice(0, 200), createdAt: serverTimestamp(),
+  });
 }
 
 export async function removeVouch(voucherUid, helperUid) {

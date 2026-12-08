@@ -15,7 +15,7 @@ export default function Admin() {
   async function load() {
     setLoading(true); setError('');
     try { setRequests(await getPendingTrustRequests()); }
-    catch { setError('Could not load requests.'); }
+    catch (e) { console.error(e); setError('Could not load requests.'); }
     finally { setLoading(false); }
   }
   useEffect(() => { if (isAdmin) load(); }, [isAdmin]);
@@ -28,7 +28,8 @@ export default function Admin() {
       await notify(r.id, user.uid, approve ? 'You are now a ★ Trusted helper!' : 'Your Trusted request needs changes. Open your profile for details.', '', '/profile');
       setMsg(`${r.name}: ${approve ? 'approved' : 'rejected'}.`);
       await load();
-    } catch {
+    } catch (e) {
+      console.error(e);
       setError('Could not save that decision. Please try again.');
     } finally { setBusy(''); }
   }

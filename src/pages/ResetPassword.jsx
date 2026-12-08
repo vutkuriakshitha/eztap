@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { verifyPasswordResetCode, confirmPasswordReset, applyActionCode } from 'firebase/auth';
 import { auth } from '../lib/firebase';
+import { useAuth } from '../context/AuthContext';
 
 // Accepts the raw code, or the whole link from the email.
 function extractCode(text) {
@@ -21,6 +22,9 @@ function friendly(code) {
 }
 
 export default function ResetPassword() {
+  const { refreshVerification } = useAuth();
+  const refreshRef = useRef(refreshVerification);
+  useEffect(() => { refreshRef.current = refreshVerification; }, [refreshVerification]);
   const [params] = useSearchParams();
   const [step, setStep] = useState('enter'); // enter -> form -> done
   const [pasted, setPasted] = useState('');
@@ -51,7 +55,14 @@ export default function ResetPassword() {
     if (params.get('mode') === 'verifyEmail') {
       setStep('verifying');
       applyActionCode(auth, c)
-        .then(() => setStep('verified'))
+        .then(async () => {
+          // Signed in on this device? Save the Verified badge now, so no extra click is needed.
+          try {
+            await auth.authStateReady();
+            if (auth.currentUser) await refreshRef.current();
+          } catch (e) { console.error('Could not save the badge yet:', e); }
+          setStep('verified');
+        })
         .catch((err) => { setError(friendly(err.code)); setStep('verifyFailed'); });
     } else {
       check(c);
@@ -85,7 +96,7 @@ export default function ResetPassword() {
         {step === 'verified' && (
           <>
             <h1>Email verified</h1>
-            <div className="form-success">Thanks! Your email is confirmed. Open your Profile to see your ✔ Verified badge.</div>
+            <div className="form-success">Thanks! Your email is confirmed. Your ✔ Verified badge is on your profile (if you were logged out, log in to see it).</div>
             <Link to="/profile" className="btn btn-solid btn-block btn-lg">Go to my profile</Link>
           </>
         )}

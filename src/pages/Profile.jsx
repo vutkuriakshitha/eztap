@@ -1,9 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getMyTrustRequest, requestTrust } from '../lib/data';
+import { getMyTrustRequest, requestTrust, cleanPhone, CITIES, LIMITS } from '../lib/data';
 
+// The profile page needs a loaded profile. If setup failed, the dashboard explains and offers a retry.
 export default function Profile() {
+  const { profile } = useAuth();
+  if (!profile) return <Navigate to="/dashboard" replace />;
+  return <ProfileForm />;
+}
+
+function ProfileForm() {
   const { user, profile, saveProfile, resendVerificationEmail, refreshVerification } = useAuth();
   const [skills, setSkills] = useState(profile?.skills || '');
   const [bio, setBio] = useState(profile?.bio || '');
@@ -27,6 +34,7 @@ export default function Profile() {
       const result = await fn();
       setMsg(typeof result === 'string' ? result : okMsg);
     } catch (e) {
+      console.error(e);
       setErr(e?.code === 'auth/too-many-requests'
         ? 'Too many attempts. Please wait a few minutes and try again.'
         : 'Something went wrong. Please try again.');
@@ -44,9 +52,9 @@ export default function Profile() {
   });
   const submitTrust = (e) => {
     e.preventDefault();
-    const digits = phone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-    if (!/^[6-9]\d{9}$/.test(digits)) { setErr('Enter a valid 10-digit Indian mobile number.'); setMsg(''); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    if (proof.trim().length < 20) { setErr('Please describe your experience in at least 20 characters.'); setMsg(''); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    const digits = cleanPhone(phone);
+    if (!digits) { setErr('Enter a valid 10-digit Indian mobile number.'); setMsg(''); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (proof.trim().length < 20 || proof.trim().length > 1000) { setErr('Please describe your experience in 20 to 1000 characters.'); setMsg(''); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     run(async () => {
       await requestTrust(user.uid, { name: profile.name, email: user.email, phone: digits, proof: proof.trim() });
       setTrustReq(await getMyTrustRequest(user.uid));
@@ -107,12 +115,12 @@ export default function Profile() {
               )}
               <form onSubmit={submitTrust}>
                 <div className="field">
-                  <label>Mobile number</label>
-                  <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="98765 43210" />
+                  <label htmlFor="pr-phone">Mobile number</label>
+                  <input id="pr-phone" value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="98765 43210" />
                 </div>
                 <div className="field">
-                  <label>Proof of work or reference</label>
-                  <textarea value={proof} onChange={(e) => setProof(e.target.value)} placeholder="e.g. 4 years as an electrician, worked at XYZ Services. Reference: Mr. Rao, 98xxxxxx." />
+                  <label htmlFor="pr-proof">Proof of work or reference</label>
+                  <textarea id="pr-proof" maxLength={1000} value={proof} onChange={(e) => setProof(e.target.value)} placeholder="e.g. 4 years as an electrician, worked at XYZ Services. Reference: Mr. Rao, 98xxxxxx." />
                 </div>
                 <button className="btn btn-solid" disabled={busy}>Request Trusted badge</button>
               </form>
@@ -124,17 +132,17 @@ export default function Profile() {
           <h3 style={{ marginBottom: '1rem' }}>Helper details</h3>
           <form onSubmit={save}>
             <div className="field">
-              <label>Skills (shown to customers)</label>
-              <input value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="e.g. Plumbing, tap & pipe repair, 4 yrs experience" />
+              <label htmlFor="pr-skills">Skills (shown to customers)</label>
+              <input id="pr-skills" maxLength={LIMITS.skills} value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="e.g. Plumbing, tap & pipe repair, 4 yrs experience" />
             </div>
             <div className="field">
-              <label>About you</label>
-              <textarea value={bio} onChange={(e) => setBio(e.target.value)} placeholder="A short intro for customers." />
+              <label htmlFor="pr-bio">About you</label>
+              <textarea id="pr-bio" maxLength={LIMITS.bio} value={bio} onChange={(e) => setBio(e.target.value)} placeholder="A short intro for customers." />
             </div>
             <div className="field">
-              <label>City</label>
-              <select value={city} onChange={(e) => setCity(e.target.value)}>
-                {['Hyderabad', 'Mumbai', 'Bangalore', 'Delhi', 'Chennai'].map((c) => <option key={c}>{c}</option>)}
+              <label htmlFor="pr-city">City</label>
+              <select id="pr-city" value={city} onChange={(e) => setCity(e.target.value)}>
+                {CITIES.map((c) => <option key={c}>{c}</option>)}
               </select>
             </div>
             <button className="btn btn-solid" disabled={busy}>Save</button>

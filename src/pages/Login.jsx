@@ -29,9 +29,10 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      await login(email, password);
+      await login(email.trim(), password);
       navigate('/dashboard');
     } catch (err) {
+      console.error('Login failed:', err);
       setError(friendlyError(err.code));
     } finally {
       setLoading(false);
@@ -54,12 +55,12 @@ export default function Login() {
 
         <form onSubmit={handleSubmit}>
           <div className="field">
-            <label>Email</label>
-            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+            <label htmlFor="li-email">Email</label>
+            <input id="li-email" autoComplete="email" required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
           </div>
           <div className="field">
-            <label>Password</label>
-            <input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" />
+            <label htmlFor="li-password">Password</label>
+            <input id="li-password" autoComplete="current-password" required type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" />
             <div style={{ textAlign: 'right', marginTop: '.4rem' }}>
               <Link to="/forgot-password" className="forgot-link">Forgot password?</Link>
             </div>
@@ -86,6 +87,7 @@ function friendlyError(code) {
     case 'auth/invalid-email': return 'That email address looks invalid.';
     case 'auth/operation-not-allowed': return 'Google sign-in is not enabled in Firebase yet (Authentication → Sign-in method → Google).';
     case 'auth/unauthorized-domain': return 'This website address is not authorised in Firebase (Authentication → Settings → Authorized domains).';
+    case 'auth/network-request-failed': return 'Network problem. Check your internet and try again.';
     case 'auth/too-many-requests': return 'Too many attempts. Please wait a moment and try again.';
     default: return 'Something went wrong. Please try again.';
   }
